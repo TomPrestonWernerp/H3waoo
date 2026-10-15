@@ -36,6 +36,45 @@ describe('local storyboard contracts', () => {
 })
 
 describe('ComfyUI workflow binding', () => {
+  it('scene layout anchor -> encodes the real room as starting latent and retains 25 sampling steps', () => {
+    const graph=imageGraph('one student in the same room',['room.png','student.png'],42,'quality',0)
+    expect(graph['14'].inputs).toEqual({image:['20',0],upscale_method:'lanczos',width:960,height:544,crop:'center'})
+    expect(graph['15'].inputs.pixels).toEqual(['14',0])
+    expect(graph['11'].inputs.latent_image).toEqual(['15',0])
+    expect(graph['11'].inputs.sigmas).toEqual(['16',1])
+    expect(Number(graph['9'].inputs.steps)-Number(graph['16'].inputs.step)).toBe(25)
+  })
+  it.each([1, 4, 7, 12])('dynamic %i image references -> connects every branch without dropping a character or exceeding the pixel budget', (count) => {
+    const names=Array.from({length:count},(_,index)=>`ref-${index}.png`)
+    const graph=imageGraph('complete visible cast',names,42,'quality')
+    expect(Object.values(graph).filter((node)=>node.class_type==='LoadImage').map((node)=>node.inputs.image)).toEqual(names)
+    const pixels=Object.values(graph).filter((node)=>node.class_type==='ImageScaleToTotalPixels').reduce((sum,node)=>sum+Number(node.inputs.megapixels),0)
+    expect(pixels).toBeLessThanOrEqual(2.000001)
+    const last=20+(count-1)*5
+    expect(graph['10'].inputs.positive).toEqual([String(last+3),0])
+    expect(graph['10'].inputs.negative).toEqual([String(last+4),0])
+  })
+  it('four character references and a scene -> retains every reference and bounds total conditioning pixels', () => {
+    const graph = imageGraph('four distinct students in the same room', ['scene.png', 'lin.png', 'chen.png', 'pang.png', 'jie.png'], 42, 'quality')
+    expect(graph['40'].inputs.image).toBe('jie.png')
+    expect(graph['41'].inputs.megapixels).toBe(0.4)
+    expect(graph['10'].inputs.positive).toEqual(['43', 0])
+    expect(graph['10'].inputs.negative).toEqual(['44', 0])
+    expect(graph['9'].inputs.steps).toBe(25)
+  })
+  it('two speakers in chronological order -> binds separate timbres to stable speaker IDs and keeps sample words out of target dialogue', () => {
+    const template: ComfyGraph = Object.fromEntries(['136','137','129','124','92','130'].map((key) => [key, { class_type: key === '136' ? 'MiniMaxH3ReferenceToVideo' : 'test', inputs: {} }]))
+    template['130'].inputs.audio = ['121', 0]
+    const graph = h3Graph(template, samplePlan().shots[0], ['shot.png'], undefined, 5, 'quality', 42,
+      { speakers: [{name:'林浩'}, {name:'陈默'}], lines: [{speaker:'陈默',text:'别出声。'}, {speaker:'林浩',text:'我去看看。'}] },
+      [{name:'林浩',file:'lin.wav'}, {name:'陈默',file:'chen.wav'}])
+    expect(graph['136'].inputs.prompt).toContain('<Audio 1> is the voice-timbre reference for <Subject 2> (S2)')
+    expect(graph['136'].inputs.prompt).toContain('<Subject 1> (S1) says using the voice timbre of <Audio 2>, <d>[Chinese] 别出声。</d>')
+    expect(graph['136'].inputs['ref_audios.ref_audio_1']).toEqual(['221', 0])
+    expect(graph['221'].inputs).toEqual({audio:'chen.wav'})
+    expect(graph['130'].inputs.audio).toEqual(['121', 0])
+    expect(graph['136'].inputs.prompt).not.toContain('No speech')
+  })
   it('two image references -> connects both positive and negative conditioning chains', () => {
     const graph = imageGraph('comic', ['face.png', 'room.png'], 42, 'quality')
     expect(graph['20'].inputs.image).toBe('face.png')

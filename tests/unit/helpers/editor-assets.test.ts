@@ -15,6 +15,13 @@ beforeEach(async () => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 describe('editor media library', () => {
+  it('native H3 panel with a previously generated voice line -> keeps original audio without attaching duplicate dubbing', async () => {
+    mocks.boards.mockResolvedValue([{ id: 'b1', panels: [{ id: 'p1', panelIndex: 0, duration: 5, videoUrl: 'video/native.mp4', videoGenerationMode: 'native-audio' }] }])
+    mocks.voices.mockResolvedValue([{ id: 'v1', matchedPanelId: 'p1', audioUrl: 'voice/old.wav', content: '旧配音', audioDuration: 3200 }])
+    const [asset] = await editorAssets('project-1', 'episode-1')
+    expect(asset.src).toBe('/api/files/video/native.mp4')
+    expect(asset.voice).toBeUndefined()
+  })
   it('uploaded MP4 -> measures the actual media, uploads bytes and persists the import in the episode library', async () => {
     const asset = await importEditorMedia('project-1', 'episode-1', new File(['video data'], 'source.mp4'), 'video')
     expect(asset.duration).toBe(5.25)

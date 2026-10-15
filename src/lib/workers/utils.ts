@@ -172,6 +172,9 @@ export async function resolveImageSourceFromGeneration(
       resolution?: string
       size?: string
       provider?: string
+      layoutReferenceIndex?: number
+      candidateIndex?: number
+      seed?: number
     }
     pollProgress?: { start?: number; end?: number }
   },
@@ -287,7 +290,8 @@ export async function resolveVideoSourceFromGeneration(
       generateAudio?: boolean
       lastFrameImageUrl?: string
       generationMode?: 'normal' | 'firstlastframe'
-      [key: string]: string | number | boolean | undefined
+      nativeAudio?: import('@/lib/local-production/native-audio').NativeAudio
+      [key: string]: string | number | boolean | import('@/lib/local-production/native-audio').NativeAudio | undefined
     }
     pollProgress?: { start?: number; end?: number }
   },
@@ -351,7 +355,7 @@ export async function resolveVideoSourceFromGeneration(
 
   const providerCapabilityOptions: Record<string, string | number | boolean> = { ...capabilityOptions }
   delete providerCapabilityOptions.generationMode
-  const providerRequestOptions: Record<string, string | number | boolean> = {}
+  const providerRequestOptions: Record<string, string | number | boolean | import('@/lib/local-production/native-audio').NativeAudio> = {}
   for (const [key, value] of Object.entries(params.options || {})) {
     if (key === 'generationMode' || value === undefined) continue
     providerRequestOptions[key] = value

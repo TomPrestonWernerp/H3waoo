@@ -271,7 +271,7 @@ export function ApiConfigTabContainer() {
                         {card.title}
                       </span>
                     </div>
-                    {card.modelType === 'lipsync' && localCatalog?.enabled && <p className="mb-2 text-xs text-[var(--glass-text-secondary)]">本机未部署；下列选项属于云端服务。</p>}
+                    {card.modelType === 'lipsync' && localCatalog?.enabled && <p className="mb-2 text-xs text-[var(--glass-text-secondary)]">H3 已原生生成对白和口型，无需选择。角色音色请在资产库设计或上传；下列口型模型属于云端服务。</p>}
                     {card.modelType === 'video' || card.modelType === 'image' || card.modelType === 'llm' ? (
                       /* Unified model capability dropdown */
                       <ModelCapabilityDropdown

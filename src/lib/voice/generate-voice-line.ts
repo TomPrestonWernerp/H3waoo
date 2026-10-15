@@ -4,6 +4,8 @@ import { prisma } from '@/lib/prisma'
 import { getAudioApiKey, getProviderKey, resolveModelSelectionOrSingle } from '@/lib/api-config'
 import { extractCOSKey, getSignedUrl, imageUrlToBase64, toFetchableUrl, uploadToCOS } from '@/lib/cos'
 import { resolveStorageKeyFromMediaValue } from '@/lib/media/service'
+import { localDeploymentEnabled } from '@/lib/local-production/model-definitions'
+import { generateLocalSpeech, LOCAL_CLONE_MODEL } from '@/lib/local-production/voice'
 
 type CheckCancelled = () => Promise<void>
 
@@ -105,7 +107,7 @@ async function generateVoiceWithIndexTTS2(params: {
 
 function matchCharacterBySpeaker(
   speaker: string,
-  characters: Array<{ name: string; customVoiceUrl?: string | null }>
+  characters: Array<{ name: string; customVoiceUrl?: string | null; voiceId?: string | null }>
 ) {
   const exactMatch = characters.find((character) => character.name === speaker)
   if (exactMatch) return exactMatch
@@ -119,6 +121,7 @@ export async function generateVoiceLine(params: {
   userId: string
   audioModel?: string
   checkCancelled?: CheckCancelled
+  onGpuWait?: (running: number, pending: number) => Promise<void>
 }) {
   const checkCancelled = params.checkCancelled
 
@@ -157,7 +160,7 @@ export async function generateVoiceLine(params: {
     throw new Error('Novel promotion project not found')
   }
 
-  let speakerVoices: Record<string, { audioUrl?: string | null }> = {}
+  let speakerVoices: Record<string, { audioUrl?: string | null; voiceId?: string | null }> = {}
   if (episode?.speakerVoices) {
     try {
       speakerVoices = JSON.parse(episode.speakerVoices)
@@ -199,20 +202,22 @@ export async function generateVoiceLine(params: {
     // 原始 storageKey（如 voice/xxx.wav）
     fullAudioUrl = getSignedUrl(referenceAudioUrl, 3600)
   }
-  const audioSelection = await resolveModelSelectionOrSingle(params.userId, params.audioModel, 'audio')
+  const selectedModel = params.audioModel || (localDeploymentEnabled() ? LOCAL_CLONE_MODEL : undefined)
+  const audioSelection = await resolveModelSelectionOrSingle(params.userId, selectedModel, 'audio')
   const providerKey = getProviderKey(audioSelection.provider).toLowerCase()
-  if (providerKey !== 'fal') {
+  if (providerKey !== 'fal' && providerKey !== 'local') {
     throw new Error(`AUDIO_PROVIDER_UNSUPPORTED: ${audioSelection.provider}`)
   }
-  const falApiKey = await getAudioApiKey(params.userId, audioSelection.modelKey)
-
-  const generated = await generateVoiceWithIndexTTS2({
+  if (providerKey === 'local' && audioSelection.modelKey !== LOCAL_CLONE_MODEL) throw new Error('本地角色配音请使用 Qwen3 TTS 1.7B Base')
+  const generated = providerKey === 'local' ? await generateLocalSpeech({
+    userId: params.userId, voiceId: character?.voiceId || speakerVoice?.voiceId, referenceAudioUrl: fullAudioUrl, text,
+  }, { checkpoint: checkCancelled, waiting: params.onGpuWait }) : await generateVoiceWithIndexTTS2({
     endpoint: audioSelection.modelId,
     referenceAudioUrl: fullAudioUrl,
     text,
     emotionPrompt: line.emotionPrompt,
     strength: line.emotionStrength ?? 0.4,
-    falApiKey,
+    falApiKey: await getAudioApiKey(params.userId, audioSelection.modelKey),
   })
 
   const audioKey = `voice/${params.projectId}/${episodeId}/${line.id}.wav`

@@ -21,6 +21,10 @@ import {
   resolveNovelData,
 } from './image-task-handler-shared'
 import { buildPrompt, PROMPT_IDS } from '@/lib/prompt-i18n'
+import { localPanelPrompt, panelContinuityReferences, preparePanelReference } from '@/lib/local-production/panel-continuity'
+import { previousSceneReference, sceneContinuitySeed } from '@/lib/local-production/panel-sequence'
+import { inspectLocalMedia, qualityFeedback } from '@/lib/local-production/visual-quality'
+import { recordAcceptedMedia } from '@/lib/local-production/accepted-media'
 
 function parseJsonUnknown(raw: string | null | undefined): unknown | null {
   if (!raw) return null
@@ -167,8 +171,11 @@ export async function handlePanelImageTask(job: Job<TaskJobData>) {
   if (!modelKey) throw new Error('Storyboard model not configured')
 
   const candidateCount = clampCount(payload.candidateCount ?? payload.count, 1, 4, 1)
-  const refs = await collectPanelReferenceImages(projectData, panel)
-  const normalizedRefs = await normalizeReferenceImagesForGeneration(refs)
+  const localBindings = modelKey.startsWith('local::') ? panelContinuityReferences(projectData, panel) : undefined
+  if(localBindings){const previous=await previousSceneReference(panel,localBindings);if(previous)localBindings.push(previous)}
+  const refs = localBindings ? localBindings.map((item) => item.url) : await collectPanelReferenceImages(projectData, panel)
+  const cleanedRefs = localBindings ? await Promise.all(localBindings.map(preparePanelReference)) : refs
+  const normalizedRefs = await normalizeReferenceImagesForGeneration(cleanedRefs)
 
   const logger = createScopedLogger({
     module: 'worker.panel-image',
@@ -213,7 +220,7 @@ export async function handlePanelImageTask(job: Job<TaskJobData>) {
     projectData,
   })
   const contextJson = JSON.stringify(promptContext, null, 2)
-  const prompt = buildPanelPrompt({
+  const prompt = localBindings ? await localPanelPrompt(panel, localBindings, modelConfig.artStyle, projectData.artStylePrompt) : buildPanelPrompt({
     locale: job.data.locale,
     aspectRatio,
     styleText: artStyle || '与参考图风格一致',
@@ -235,19 +242,38 @@ export async function handlePanelImageTask(job: Job<TaskJobData>) {
       candidateIndex: i,
     })
 
+    let feedback=''
+    let accepted=false
+    for(let attempt=0;attempt<(localBindings?3:1);attempt++){
     const source = await resolveImageSourceFromGeneration(job, {
       userId: job.data.userId,
       modelId: modelKey,
-      prompt,
+      prompt:feedback ? `${prompt}\nCorrect these defects from the previous rejected attempt: ${feedback}` : prompt,
       options: {
         referenceImages: normalizedRefs,
         aspectRatio,
+        // Every local candidate needs its own resumable invocation and noise seed.
+        // Otherwise identical prompt/options reuse the first candidate's execution.json.
+        ...(localBindings ? { candidateIndex: i*3+attempt } : {}),
+        ...(localBindings ? { seed:sceneContinuitySeed(job.data.projectId,panel.location,i*3+attempt) } : {}),
+        ...(localBindings?.some((item) => item.role === 'scene') ? { layoutReferenceIndex: localBindings.some(item=>item.role==='continuity') ? localBindings.findIndex(item=>item.role==='continuity') : localBindings.findIndex((item) => item.role === 'scene') } : {}),
       },
       pollProgress: { start: 30, end: 90 },
     })
 
+    const inspection=localBindings ? await inspectLocalMedia({source,kind:'image',references:localBindings.map((item,index)=>({...item,url:normalizedRefs[index]})),expectation:prompt,taskId:job.data.taskId,checkpoint:()=>assertTaskActive(job,'visual_quality_gate'),progress:async(message)=>{await reportTaskProgress(job,80,{stage:'visual_quality_gate',message,displayMode:'detail'})}}) : undefined
+    if(inspection&&!inspection.accepted){
+      feedback=qualityFeedback(inspection)
+      await reportTaskProgress(job,82,{stage:'visual_quality_rejected',message:`画面自检不通过，未发布。${feedback.slice(0,500)}；修正尝试 ${attempt+1}/3`,displayMode:'detail'})
+      continue
+    }
     const cosKey = await uploadImageSourceToCos(source, 'panel-candidate', `${panel.id}-${i}`)
+    if(inspection)await recordAcceptedMedia(cosKey,inspection,localBindings)
     candidates.push(cosKey)
+    accepted=true
+    break
+    }
+    if(!accepted)throw new Error(`画面自检连续三次未通过，未写入正式分镜：${feedback.slice(0,800)}`)
   }
 
   const isFirstGeneration = !panel.imageUrl

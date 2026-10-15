@@ -61,4 +61,13 @@ describe('local models in existing settings routes', () => {
     expect(response.status).toBeGreaterThanOrEqual(400)
     expect(boundary.upsert.mock.calls).toEqual([])
   })
+  it('Base and VoiceDesign installed -> dialogue selector exposes only the local reference-cloning model without an API key', async () => {
+    const original = boundary.http.getMockImplementation()!
+    boundary.http.mockImplementation((url: string, options: unknown) => new URL(url).pathname === '/models'
+      ? Promise.resolve(Response.json({ models: ['qwen3-8b-q4', 'qwen3-tts-0.6b', 'qwen3-tts-1.7b-design', 'qwen3-tts-1.7b-base'] })) : original(url, options))
+    const route = await import('@/app/api/user/models/route')
+    const response = await route.GET(buildMockRequest({ path: '/api/user/models' }))
+    expect(response.status).toBe(200)
+    expect((await response.json()).audio).toEqual([expect.objectContaining({ value: 'local::qwen3-tts-1.7b-base', provider: 'local' })])
+  })
 })

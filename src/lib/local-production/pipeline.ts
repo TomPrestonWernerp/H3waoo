@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { episodeDirectory, resolveInside } from './config'
+import { episodeDirectory, localConfig, resolveInside } from './config'
 import { comfyRequest, loadH3Graph, runComfy, stageReference } from './comfy'
 import { h3Graph, imageGraph } from './workflows'
 import { planHash, scriptMessages, validatePlan } from './plan'
@@ -9,6 +9,8 @@ import { runtimeRequest, withRuntimeRelease } from './runtime'
 import { withLocalGpu } from './gpu-lock'
 import { continuityLibrary, continuityReference, saveContinuity } from './continuity'
 import type { ComfyGraph, LocalContext, LocalManifest, LocalPlan } from './types'
+import { composePanelPrompt, type PanelReference } from './panel-continuity'
+import { inspectLocalMedia, qualityFeedback } from './visual-quality'
 
 export async function generateLocalPlan(context: LocalContext, novel: string, shotCount: number, style: string): Promise<LocalPlan> {
   return withLocalGpu(context.signal, context.checkpoint, () => withRuntimeRelease(async () => {
@@ -81,12 +83,35 @@ async function produceLocked(context: LocalContext): Promise<ProductionResult> {
     const existing = await verifiedArtifact(runDirectory, manifest, key)
     if (existing) return existing
     await context.checkpoint()
+    if(!manifest.executions[key])await runtimeRequest('/activate',{stage:kind},context.signal)
     const destination = path.join(runDirectory, `${key}.${kind === 'image' ? 'png' : 'mp4'}`)
+    if (!manifest.executions[key]) await writeJson(path.join(runDirectory, `${key}.api.json`), graph)
     await runComfy({ graph, outputNode: node, kind, destination, context, execution: manifest.executions[key], saveExecution: async (execution) => { manifest.executions[key] = execution; await save() } })
     manifest.artifacts[key] = await artifact(runDirectory, destination)
     await save()
     await comfyRequest('/free', { unload_models: true, free_memory: true }, context.signal)
     return destination
+  }
+  async function checkedGenerate(key:string,build:(feedback:string,attempt:number)=>ComfyGraph,node:string,kind:'image'|'video',references:PanelReference[],expectation:string):Promise<string>{
+    const existing=await verifiedArtifact(runDirectory,manifest,key)
+    if(existing&&manifest.inspections?.[key]?.accepted)return existing
+    const prepared=await Promise.all(references.map(async reference=>({...reference,url:`data:image/png;base64,${(await readFile(resolveInside(localConfig().comfyInput,reference.url))).toString('base64')}`})))
+    let feedback=''
+    for(let attempt=0;attempt<(kind==='image'?3:2);attempt++){
+      const candidateKey=`${key}-attempt-${attempt}`
+      const candidate=await generate(candidateKey,build(feedback,attempt),node,kind)
+      const inspection=await inspectLocalMedia({source:`data:${kind==='image'?'image/png':'video/mp4'};base64,${(await readFile(candidate)).toString('base64')}`,kind,references:prepared,expectation,taskId:context.taskId,checkpoint:context.checkpoint,gpuAlreadyLocked:true,progress:message=>context.progress(80,message)})
+      if(inspection.accepted){
+        manifest.artifacts[key]=manifest.artifacts[candidateKey]
+        manifest.inspections||={}
+        manifest.inspections[key]=inspection
+        await save()
+        return candidate
+      }
+      feedback=qualityFeedback(inspection)
+      await context.progress(80,`画面自检不通过，未采用：${feedback.slice(0,400)}`)
+    }
+    throw new Error(`自检未通过，未生成正式成片：${feedback.slice(0,800)}`)
   }
 
   await runtimeRequest('/activate', { stage: 'image' }, context.signal)
@@ -106,45 +131,69 @@ async function produceLocked(context: LocalContext): Promise<ProductionResult> {
     await saveContinuity(context.projectId, 'locations', location.name, file, location.description)
     locations.set(location.id, await stageReference(file))
   }
+  const precedingFrames=new Map<string,string>()
   for (const [index, shot] of plan.shots.entries()) {
     await context.progress(30 + Math.floor(index / plan.shots.length * 20), `生成分镜图 ${index + 1}/${plan.shots.length}`)
-    const references = [...shot.characterIds.map((id) => characters.get(id)!), locations.get(shot.locationId)!]
+    const location = plan.locations.find((item) => item.id === shot.locationId)!
+    const bindings = [{ url: locations.get(shot.locationId)!, role: 'scene' as const, name: location.name, description: location.description }, ...shot.characterIds.map((id) => {
+      const character = plan.characters.find((item) => item.id === id)!
+      return { url: characters.get(id)!, role: 'character' as const, name: character.name, description: character.description }
+    })]
+    const references = bindings.map((item) => item.url)
+    const previous=precedingFrames.get(shot.locationId)
+    const auditBindings:PanelReference[]=[...bindings]
+    if(previous){const file=await stageReference(previous);references.push(file);auditBindings.push({url:file,role:'continuity',name:'preceding-frame',description:'previous approved frame in the same scene'})}
     if (shot.imageReference) {
       const file = resolveInside(root, shot.imageReference)
       const destination = path.join(runDirectory, `image-${shot.id}.png`)
       // Re-encode uploaded references through the runtime to make file extensions and media types truthful.
       await runtimeRequest('/prepare-image', { source: file, destination }, context.signal)
+      const inspection=await inspectLocalMedia({source:`data:image/png;base64,${(await readFile(destination)).toString('base64')}`,kind:'image',references:await Promise.all(auditBindings.map(async item=>({...item,url:`data:image/png;base64,${(await readFile(resolveInside(localConfig().comfyInput,item.url))).toString('base64')}`}))),expectation:shot.imagePrompt,taskId:context.taskId,checkpoint:context.checkpoint,gpuAlreadyLocked:true})
+      if(!inspection.accepted)throw new Error(`上传分镜自检不通过：${qualityFeedback(inspection)}`)
       manifest.artifacts[`image-${shot.id}`] = await artifact(runDirectory, destination)
+      manifest.inspections||={};manifest.inspections[`image-${shot.id}`]=inspection
       await save()
     } else {
-      await generate(`image-${shot.id}`, imageGraph(`${plan.style}. ${shot.imagePrompt}. Preserve the identities, faces, hair and fixed outfits from the character reference images. Use the last reference for the environment. No text, speech bubbles, captions or logos.`, references, seed(shot.id), context.quality), '13', 'image')
+      const prompt=composePanelPrompt(shot.imagePrompt,auditBindings,plan.style)
+      await checkedGenerate(`image-${shot.id}`,(feedback,attempt)=>imageGraph(`${prompt}\n${feedback}`,references,seed(shot.id)+attempt,context.quality,previous?references.length-1:0),'13','image',auditBindings,prompt)
     }
+    precedingFrames.set(shot.locationId,(await verifiedArtifact(runDirectory,manifest,`image-${shot.id}`))!)
   }
 
   await runtimeRequest('/activate', { stage: 'voice' }, context.signal)
-  for (const [index, shot] of plan.shots.entries()) {
-    await context.progress(50 + Math.floor(index / plan.shots.length * 10), `生成配音 ${index + 1}/${plan.shots.length}`)
-    if (await verifiedArtifact(runDirectory, manifest, `voice-${shot.id}`)) continue
-    const character = plan.characters.find((item) => item.id === shot.speakerId)!
-    const destination = path.join(runDirectory, `voice-${shot.id}.wav`)
-    const result = await runtimeRequest<{ duration: number }>('/voice', { text: shot.narration, voice: character.voice, destination }, context.signal)
-    if (!Number.isFinite(result.duration) || result.duration <= 0) throw new Error('TTS returned an invalid audio duration')
-    if (Math.max(shot.duration, result.duration + 0.3) > 10) throw new Error(`Shot ${shot.id} narration exceeds 10 seconds. Shorten its narration before generating video.`)
-    manifest.artifacts[`voice-${shot.id}`] = await artifact(runDirectory, destination, result.duration)
-    await save()
+  const timbres = new Map<string, string>()
+  for (const [index, character] of plan.characters.entries()) {
+    await context.progress(50 + Math.floor(index / plan.characters.length * 10), `准备角色音色：${character.name}`)
+    let sample = character.voiceReference ? resolveInside(root, character.voiceReference) : await verifiedArtifact(runDirectory, manifest, `timbre-${character.id}`)
+    if (!sample) {
+      sample = path.join(runDirectory, `timbre-${character.id}.wav`)
+      const result = await runtimeRequest<{ duration: number }>('/voice', { text: '你好，这是我的声音。接下来我们一起把这个故事讲完。', voice: character.voice, destination: sample }, context.signal)
+      if (!Number.isFinite(result.duration) || result.duration <= 0) throw new Error('TTS returned an invalid timbre sample')
+      manifest.artifacts[`timbre-${character.id}`] = await artifact(runDirectory, sample, result.duration)
+      await save()
+    }
+    const normalized = path.join(runDirectory, `h3-timbre-${character.id}.wav`)
+    await runtimeRequest('/prepare-audio', { source: sample, destination: normalized }, context.signal)
+    timbres.set(character.id, await stageReference(normalized))
   }
 
   await runtimeRequest('/activate', { stage: 'video' }, context.signal)
   const template = await loadH3Graph()
   for (const [index, shot] of plan.shots.entries()) {
     await context.progress(60 + Math.floor(index / plan.shots.length * 30), `生成视频 ${index + 1}/${plan.shots.length}`)
-    const duration = Math.max(shot.duration, manifest.artifacts[`voice-${shot.id}`].duration! + 0.3)
+    const duration = shot.duration
     if (duration > 10) throw new Error(`Shot ${shot.id} exceeds the local 10-second video limit`)
     const image = await verifiedArtifact(runDirectory, manifest, `image-${shot.id}`)
     if (!image) throw new Error(`Shot ${shot.id} has no image`)
-    const references = [await stageReference(image), ...shot.characterIds.slice(0, 2).map((id) => characters.get(id)!)]
+    // The approved frame already contains the complete cast and scene. Using it as
+    // the opening frame avoids truncating large casts or reintroducing character-sheet layouts.
+    const references = [await stageReference(image)]
     const motion = shot.motionReference ? await stageReferenceFile(shot.motionReference) : undefined
-    await generate(`video-${shot.id}`, h3Graph(template, shot, references, motion, duration, context.quality, seed(shot.id)), '92', 'video')
+    const speaker = plan.characters.find((character) => character.id === shot.speakerId)!
+    const visualReferences:PanelReference[]=[{url:locations.get(shot.locationId)!,role:'scene',name:shot.locationId,description:''},...shot.characterIds.map(id=>({url:characters.get(id)!,role:'character' as const,name:plan.characters.find(c=>c.id===id)!.name,description:''})),{url:references[0],role:'continuity',name:'approved-opening-frame',description:''}]
+    await checkedGenerate(`video-${shot.id}`,(feedback,attempt)=>h3Graph(template, {...shot,videoPrompt:`${shot.videoPrompt}\n${feedback}`}, references, motion, duration, context.quality, seed(shot.id)+attempt, {
+      speakers: [{ name: speaker.name }], lines: [{ speaker: speaker.name, text: shot.narration, offscreen: !shot.characterIds.includes(speaker.id) }],
+    }, [{ name: speaker.name, file: timbres.get(speaker.id)! }]), '92', 'video',visualReferences,shot.videoPrompt)
   }
 
   await runtimeRequest('/activate', { stage: 'idle' }, context.signal)
@@ -154,17 +203,16 @@ async function produceLocked(context: LocalContext): Promise<ProductionResult> {
     let segment = await verifiedArtifact(runDirectory, manifest, `segment-${shot.id}`)
     if (!segment) {
       const video = await verifiedArtifact(runDirectory, manifest, `video-${shot.id}`)
-      const voice = await verifiedArtifact(runDirectory, manifest, `voice-${shot.id}`)
-      if (!video || !voice) throw new Error(`Missing video or voice for ${shot.id}`)
+      if (!video) throw new Error(`Missing video for ${shot.id}`)
       segment = path.join(runDirectory, `segment-${shot.id}.mp4`)
-      const duration = Math.max(shot.duration, manifest.artifacts[`voice-${shot.id}`].duration! + 0.3)
-      await runtimeRequest('/segment', { video, voice, destination: segment, subtitle: shot.narration, duration }, context.signal)
+      const duration = shot.duration
+      await runtimeRequest('/segment', { video, destination: segment, subtitle: shot.narration, duration }, context.signal)
       manifest.artifacts[`segment-${shot.id}`] = await artifact(runDirectory, segment, duration)
       await save()
     }
     segments.push(segment)
   }
-  await context.progress(95, '正在合成整集字幕配音视频')
+  await context.progress(95, '正在合成整集字幕视频，保留 H3 原生音轨')
   let output = await verifiedArtifact(runDirectory, manifest, 'episode')
   if (!output) {
     output = path.join(runDirectory, 'episode.mp4')

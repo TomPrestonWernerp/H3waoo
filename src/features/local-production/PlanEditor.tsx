@@ -8,7 +8,7 @@ export function PlanEditor({ endpoint, episodeId, plan, onSaved, disabled }: { e
   const [draft, setDraft] = useState(JSON.stringify(plan, null, 2))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  async function upload(file: File | undefined, group: 'characters' | 'locations' | 'shots', index: number, field: 'reference' | 'motionReference' | 'imageReference') {
+  async function upload(file: File | undefined, group: 'characters' | 'locations' | 'shots', index: number, field: 'reference' | 'voiceReference' | 'motionReference' | 'imageReference') {
     if (!file) return
     setBusy(true); setError('')
     try {
@@ -29,6 +29,7 @@ export function PlanEditor({ endpoint, episodeId, plan, onSaved, disabled }: { e
     <p className="mt-2 text-sm text-slate-600">确认人物外观、音色、台词和镜头动作。上传参考素材后请保存方案；人物参考图可在不同剧集中重复使用。</p>
     <div className="mt-5 grid gap-4 md:grid-cols-2">
       {plan.characters.map((character, index) => <label key={character.id} className="rounded-lg bg-slate-50 p-3 text-sm">{character.name} · 角色参考图<input aria-label={`${character.name}角色参考图`} className="mt-2 block w-full" type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled || busy} onChange={(event) => void upload(event.target.files?.[0], 'characters', index, 'reference')} /></label>)}
+      {plan.characters.map((character, index) => <label key={`voice-${character.id}`} className="rounded-lg bg-slate-50 p-3 text-sm">{character.name} · 音色参考（只参考音色，H3 生成新台词）<input aria-label={`${character.name}音色参考`} className="mt-2 block w-full" type="file" accept="audio/wav,audio/mpeg,audio/mp4" disabled={disabled || busy} onChange={(event) => void upload(event.target.files?.[0], 'characters', index, 'voiceReference')} /></label>)}
       {plan.locations.map((location, index) => <label key={location.id} className="rounded-lg bg-slate-50 p-3 text-sm">{location.name} · 场景参考图<input aria-label={`${location.name}场景参考图`} className="mt-2 block w-full" type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled || busy} onChange={(event) => void upload(event.target.files?.[0], 'locations', index, 'reference')} /></label>)}
     </div>
     <details className="mt-4"><summary className="cursor-pointer text-sm font-medium">逐镜头上传分镜图或动作视频</summary><div className="mt-3 grid gap-3 md:grid-cols-2">{plan.shots.map((shot, index) => <div key={shot.id} className="rounded-lg border border-slate-200 p-3 text-sm"><p>{index + 1}. {shot.narration}</p><label className="mt-2 block">分镜参考图<input aria-label={`镜头${index + 1}参考图`} type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled || busy} onChange={(event) => void upload(event.target.files?.[0], 'shots', index, 'imageReference')} /></label><label className="mt-2 block">动作参考视频（MP4）<input aria-label={`镜头${index + 1}动作视频`} type="file" accept="video/mp4" disabled={disabled || busy} onChange={(event) => void upload(event.target.files?.[0], 'shots', index, 'motionReference')} /></label></div>)}</div></details>

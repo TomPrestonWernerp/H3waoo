@@ -8,13 +8,13 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const manifest = JSON.parse(fs.readFileSync(path.join(root, 'runtime/downloads/manifest.json'), 'utf8').replace(/^\uFEFF/, ''));
+const manifest = JSON.parse(fs.readFileSync(process.env.LOCAL_MODEL_MANIFEST || path.join(root, 'runtime/downloads/manifest.json'), 'utf8').replace(/^\uFEFF/, ''));
 const selected = process.argv[2];
 const runtime = selected === 'runtime';
 const files = runtime ? [{path:manifest.asset.name,size:manifest.asset.size,lfs:{oid:manifest.asset.digest.split(':')[1]},url:manifest.asset.browser_download_url}] : manifest.models.filter(f => !selected || f.path.includes(selected)).sort((a,b) => a.size-b.size);
 const concurrency = Number(process.env.H3_DOWNLOAD_CONNECTIONS || 64);
 const chunkSize = Number(process.env.H3_DOWNLOAD_CHUNK_MB || 4) * 1024 * 1024;
-const statusPath = path.join(root, runtime ? 'runtime/logs/runtime-download-status.json' : selected ? `runtime/logs/model-${selected}-download-status.json` : 'runtime/logs/model-download-status.json');
+const statusPath = process.env.LOCAL_MODEL_DOWNLOAD_STATUS || path.join(root, runtime ? 'runtime/logs/runtime-download-status.json' : selected ? `runtime/logs/model-${selected}-download-status.json` : 'runtime/logs/model-download-status.json');
 class LocalProxyAgent extends https.Agent {
   createConnection(options, callback) {
     const proxy = new URL(process.env.H3_DOWNLOAD_PROXY);

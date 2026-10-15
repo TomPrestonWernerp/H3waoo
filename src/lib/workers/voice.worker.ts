@@ -5,6 +5,7 @@ import { QUEUE_NAME } from '@/lib/task/queues'
 import { TASK_TYPE, type TaskJobData } from '@/lib/task/types'
 import { reportTaskProgress, withTaskLifecycle } from './shared'
 import { handleVoiceDesignTask } from './handlers/voice-design'
+import { assertTaskActive } from './utils'
 
 type AnyObj = Record<string, unknown>
 
@@ -30,6 +31,11 @@ async function handleVoiceLineTask(job: Job<TaskJobData>) {
     lineId,
     userId: job.data.userId,
     audioModel,
+    checkCancelled: () => assertTaskActive(job, 'local_voice_line'),
+    onGpuWait: async (running, pending) => {
+      await reportTaskProgress(job, 20, { stage: 'local_gpu_wait', stageLabel: '等待显卡空闲', displayMode: 'detail',
+        message: `等待显卡空闲：ComfyUI 正在运行 ${running} 个任务、排队 ${pending} 个。结束后自动生成本地配音。` })
+    },
   })
 
   await reportTaskProgress(job, 95, { stage: 'generate_voice_persist', lineId })

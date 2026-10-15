@@ -1,5 +1,5 @@
 import type { Job } from 'bullmq'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TASK_TYPE, type TaskJobData } from '@/lib/task/types'
 
 const qwenMock = vi.hoisted(() => ({
@@ -16,6 +16,9 @@ const workerMock = vi.hoisted(() => ({
   reportTaskProgress: vi.fn(async () => undefined),
   assertTaskActive: vi.fn(async () => undefined),
 }))
+const localHttp = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/local-production/transport', () => ({ fetchLocal: localHttp }))
+vi.mock('@/lib/cos', () => ({ toFetchableUrl: (value: string) => value }))
 
 vi.mock('@/lib/qwen-voice-design', () => qwenMock)
 vi.mock('@/lib/api-config', () => apiConfigMock)
@@ -47,6 +50,7 @@ function buildJob(type: TaskJobData['type'], payload: Record<string, unknown>): 
 describe('worker voice-design behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubEnv('LOCAL_RUNTIME_TOKEN', '')
     qwenMock.validateVoicePrompt.mockReturnValue({ valid: true })
     qwenMock.validatePreviewText.mockReturnValue({ valid: true })
     apiConfigMock.getProviderConfig.mockResolvedValue({ apiKey: 'qwen-key' })
@@ -61,6 +65,7 @@ describe('worker voice-design behavior', () => {
       requestId: 'req-1',
     })
   })
+  afterEach(() => vi.unstubAllEnvs())
 
   it('missing required fields -> explicit error', async () => {
     const job = buildJob(TASK_TYPE.VOICE_DESIGN, { previewText: 'hello' })
@@ -100,5 +105,19 @@ describe('worker voice-design behavior', () => {
       voiceId: 'voice-id-1',
       taskType: TASK_TYPE.ASSET_HUB_VOICE_DESIGN,
     }))
+  })
+  it('local deployment -> designs real runtime audio without reading API keys or calling cloud Qwen', async () => {
+    vi.stubEnv('LOCAL_RUNTIME_TOKEN', 'test-token')
+    vi.stubEnv('LOCAL_PRODUCTION_ROOT', 'D:/MinMaxH3/temp/local-voice-worker-tests')
+    const bytes = Buffer.alloc(60); bytes.write('RIFF'); bytes.write('WAVE', 8)
+    localHttp.mockImplementation(async (url: string) => new Response(JSON.stringify(url.endsWith('/queue') ? { queue_running: [], queue_pending: [] } : url.endsWith('/voice-design') ? {
+      success: true, voiceId: 'local-voice-test', audioBase64: bytes.toString('base64'), sampleRate: 24000, responseFormat: 'wav', duration: 1,
+    } : { stage: 'idle' })))
+    const result = await handleVoiceDesignTask(buildJob(TASK_TYPE.VOICE_DESIGN, { voicePrompt: ' 学生男声 ', previewText: ' 这是一段试听文本。 ' }))
+    expect(result).toMatchObject({ success: true, voiceId: 'local-voice-test', audioBase64: bytes.toString('base64'), responseFormat: 'wav' })
+    expect(apiConfigMock.getProviderConfig.mock.calls).toEqual([])
+    expect(qwenMock.createVoiceDesign.mock.calls).toEqual([])
+    const request = localHttp.mock.calls.find(([url]) => url.endsWith('/voice-design'))!
+    expect(JSON.parse(request[1].body)).toEqual({ user_id: 'user-1', voice_prompt: '学生男声', preview_text: '这是一段试听文本。', language: 'zh' })
   })
 })

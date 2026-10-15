@@ -13,6 +13,8 @@ import { runtimeRequest, withRuntimeRelease } from '@/lib/local-production/runti
 import { imageGraph, h3Graph } from '@/lib/local-production/workflows'
 import type { ComfyExecution, ComfyGraph, LocalContext, LocalShot } from '@/lib/local-production/types'
 import type { ImageGenerator, VideoGenerator, GenerateOptions, ImageGenerateParams, VideoGenerateParams } from './base'
+import { nativeAudioSchema, type NativeVoiceReference } from '@/lib/local-production/native-audio'
+import { localReference } from '@/lib/local-production/voice'
 
 function dimensions(graph: ComfyGraph, width: number, height: number): ComfyGraph {
   for (const node of Object.values(graph)) {
@@ -33,6 +35,13 @@ function size(kind: 'image' | 'video', options: GenerateOptions = {}): [number, 
   const result = ratios[options.aspectRatio || '16:9']
   if (!result) throw new Error(`本地工作流不支持画面比例 ${options.aspectRatio}`)
   return result
+}
+function generationSeed(directory:string,options?:GenerateOptions):number{
+  if(options?.seed!==undefined){
+    if(typeof options.seed!=='number'||!Number.isSafeInteger(options.seed)||options.seed<0)throw new Error('随机种子必须是非负安全整数')
+    return options.seed
+  }
+  return Number.parseInt(createHash('sha256').update(directory).digest('hex').slice(0,8),16)
 }
 async function stageImage(source: string, directory: string, index: number): Promise<string> {
   if (!source.startsWith('data:')) {
@@ -75,7 +84,9 @@ async function generatedFile(directory: string, context: LocalContext, kind: 'im
   }
   // A restarted worker resumes the stored prompt before any stage switch can unload models.
   if (!execution) await runtimeRequest('/activate', { stage: kind }, context.signal)
-  await runComfy({ graph: execution ? {} : await graph(), execution, outputNode: kind === 'image' ? '13' : '92', kind, destination, context,
+  const submittedGraph = execution ? {} : await graph()
+  if (!execution) await writeFile(path.join(directory, 'workflow.api.json'), JSON.stringify(submittedGraph, null, 2))
+  await runComfy({ graph: submittedGraph, execution, outputNode: kind === 'image' ? '13' : '92', kind, destination, context,
     saveExecution: (value) => writeFile(stateFile, JSON.stringify(value), { flag: 'wx' }),
   })
   return destination
@@ -84,11 +95,12 @@ async function generatedFile(directory: string, context: LocalContext, kind: 'im
 export class LocalImageGenerator implements ImageGenerator {
   async generate(params: ImageGenerateParams) {
     const [width, height] = size('image', params.options)
-    if ((params.referenceImages?.length || 0) > 4) throw new Error('本地参考图最多 4 张')
     return localInvocation('image', params, async (directory, context) => {
       const output = await generatedFile(directory, context, 'image', async () => {
         const refs = await Promise.all((params.referenceImages || []).map((source, index) => stageImage(source, directory, index)))
-        return dimensions(imageGraph(params.prompt, refs, Number.parseInt(createHash('sha256').update(directory).digest('hex').slice(0, 8), 16), 'quality'), width, height)
+        const layout = params.options?.layoutReferenceIndex
+        if (layout !== undefined && typeof layout !== 'number') throw new Error('场景布局参考索引必须是数字')
+        return dimensions(imageGraph(params.prompt, refs, generationSeed(directory,params.options), 'quality', layout), width, height)
       })
       return { success: true, imageBase64: (await readFile(output)).toString('base64') }
     })
@@ -106,8 +118,18 @@ export class LocalVideoGenerator implements VideoGenerator {
     return localInvocation('video', params, async (directory, context) => {
       const output = await generatedFile(directory, context, 'video', async () => {
         const image = await stageImage(params.imageUrl, directory, 0)
+        const audio = nativeAudioSchema.parse(params.options?.nativeAudio ?? { speakers: [], lines: [] })
+        const voices: NativeVoiceReference[] = []
+        for (const speaker of audio.speakers) {
+          if (!speaker.referenceAudioUrl) continue
+          const source = path.join(directory, `voice-input-${voices.length}.audio`)
+          const destination = path.join(directory, `voice-reference-${voices.length}.wav`)
+          await writeFile(source, Buffer.from(await localReference(speaker.referenceAudioUrl, context.signal), 'base64'))
+          await runtimeRequest('/prepare-audio', { source, destination }, context.signal)
+          voices.push({ name: speaker.name, file: await stageReference(destination) })
+        }
         const shot: LocalShot = { id: 'shot', description: params.prompt || '', videoPrompt: params.prompt || '', imagePrompt: '', narration: '', characterIds: [], locationId: '', speakerId: '', duration }
-        return dimensions(h3Graph(await loadH3Graph(), shot, [image], undefined, duration, 'quality', Number.parseInt(createHash('sha256').update(directory).digest('hex').slice(0, 8), 16)), width, height)
+        return dimensions(h3Graph(await loadH3Graph(), shot, [image], undefined, duration, 'quality', generationSeed(directory,params.options), audio, voices), width, height)
       })
       const key = await uploadToCOS(await readFile(output), `video/local-model/${path.basename(path.dirname(directory))}/${path.basename(directory)}.mp4`)
       return { success: true, videoUrl: `http://127.0.0.1:${process.env.PORT || '3000'}${getSignedUrl(key)}` }

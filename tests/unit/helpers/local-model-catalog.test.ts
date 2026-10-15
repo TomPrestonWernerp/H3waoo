@@ -23,7 +23,7 @@ describe('local model discovery and selection', () => {
     http.fetch.mockImplementation(async (url: string) => {
       const route = new URL(url).pathname
       const nodes = ['UNETLoader','CLIPLoader','VAELoader','EmptyFlux2LatentImage','Flux2Scheduler','ReferenceLatent','SamplerCustomAdvanced','SaveImage','MiniMaxH3ReferenceToVideo','LoraLoaderModelOnly']
-      const payload = route === '/models' ? { models: ['qwen3-8b-q4', 'qwen3-tts-0.6b'] } : route === '/object_info' ? Object.fromEntries(nodes.map((node) => [node, {}])) : files[route.split('/').pop() || '']
+      const payload = route === '/models' ? { models: ['qwen3-8b-q4', 'qwen3-tts-0.6b', 'qwen3-tts-1.7b-design', 'qwen3-tts-1.7b-base'] } : route === '/object_info' ? Object.fromEntries(nodes.map((node) => [node, {}])) : files[route.split('/').pop() || '']
       return new Response(JSON.stringify(payload), { status: 200 })
     })
   })
@@ -31,7 +31,7 @@ describe('local model discovery and selection', () => {
   it('empty cloud configuration -> discovers H3, Flux, Qwen and TTS without an API key', async () => {
     const result = await discoverLocalModels()
     expect(result.models.map((model) => [model.modelKey, model.ready])).toEqual([
-      ['local::qwen3-8b-q4', true], ['local::flux2-klein-4b', true], ['local::h3-ref2va-int8', true], ['local::qwen3-tts-0.6b', true],
+      ['local::qwen3-8b-q4', true], ['local::flux2-klein-4b', true], ['local::h3-ref2va-int8', true], ['local::qwen3-tts-0.6b', true], ['local::qwen3-tts-1.7b-design', true], ['local::qwen3-tts-1.7b-base', true],
     ])
     expect(result.files.loras).toEqual(['turbo.safetensors'])
     expect(result.models.find((model) => model.type === 'video')?.capabilities?.video?.generateAudioOptions).toEqual([true])

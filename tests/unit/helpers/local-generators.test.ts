@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 const boundary = vi.hoisted(() => ({ http: vi.fn(), upload: vi.fn(), signed: vi.fn(), taskActive: vi.fn() }))
 vi.mock('@/lib/local-production/transport', () => ({ fetchLocal: boundary.http }))
-vi.mock('@/lib/cos', () => ({ uploadToCOS: boundary.upload, getSignedUrl: boundary.signed }))
+vi.mock('@/lib/cos', async (original) => ({ ...await original<typeof import('@/lib/cos')>(), uploadToCOS: boundary.upload, getSignedUrl: boundary.signed }))
 vi.mock('@/lib/task/service', () => ({ isTaskActive: boundary.taskActive }))
 import { LocalImageGenerator, LocalVideoGenerator } from '@/lib/generators/local'
 import { localChatCompletion } from '@/lib/llm/local-completion'
@@ -26,6 +26,8 @@ describe('local generator adapter', () => {
     boundary.signed.mockImplementation((key: string) => `/api/files/${key}`)
     boundary.http.mockImplementation(async (url: string, options: { body?: string } = {}) => {
       const route = new URL(url).pathname
+      if (route === '/prepare-audio') { const body=JSON.parse(options.body || '{}'); copyFileSync(body.source,body.destination); return Response.json({file:body.destination}) }
+      if (route === '/queue') return Response.json({queue_running:[],queue_pending:[]})
       if (route === '/activate') { stages.push(JSON.parse(options.body || '{}').stage); return new Response('{}') }
       if (route === '/chat') return new Response(JSON.stringify({ completion: { id: 'actual-llama-id', model: 'local', object: 'chat.completion', choices: [{ message: { role: 'assistant', content: '[{"name":"林浩"}]' }, finish_reason: 'stop' }], usage: { prompt_tokens: 25, completion_tokens: 12, total_tokens: 37 } } }))
       if (route === '/prompt') { const body = JSON.parse(options.body || '{}'); submitted = body.prompt; promptId = body.prompt_id; return new Response(JSON.stringify({ prompt_id: promptId })) }
@@ -54,6 +56,17 @@ describe('local generator adapter', () => {
     expect(boundary.upload.mock.calls[0][0]).toEqual(Buffer.from('actual-generated-media'))
     expect(result.videoUrl).toContain('/api/files/video/local-model/')
     expect(stages).toEqual(['video', 'idle'])
+  })
+  it('saved character voice supplied to local adapter -> stages the real WAV and binds its timbre to new native dialogue', async () => {
+    kind='video'
+    const wav=Buffer.alloc(44);wav.write('RIFF',0);wav.write('WAVE',8)
+    await new LocalVideoGenerator().generate({userId:'user',imageUrl:'data:image/png;base64,aW1hZ2U=',prompt:'一个学生在门前',options:{duration:5,nativeAudio:{speakers:[{name:'林浩',referenceAudioUrl:'data:audio/wav;base64,'+wav.toString('base64')}],lines:[{speaker:'林浩',text:'先别出声。'}]}}})
+    expect(submitted!['136'].inputs['ref_audios.ref_audio_0']).toEqual(['220',0])
+    expect(submitted!['220'].inputs.audio).toMatch(/^waoowaoo\/.+\.wav$/)
+    expect(submitted!['136'].inputs.prompt).toContain('<d>[Chinese] 先别出声。</d>')
+    expect(submitted!['130'].inputs.audio).toEqual(['121',0])
+    expect(submitted!['124'].inputs.steps).toBe(25)
+    expect(stages).toEqual(['video','idle'])
   })
   it.each([
     ['3:2', 864, 576],

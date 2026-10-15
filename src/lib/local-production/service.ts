@@ -30,7 +30,7 @@ export async function uploadLocalReference(projectId: string, episodeId: string,
   await requireLocalEpisode(projectId, episodeId)
   await assertEpisodeIdle(projectId, episodeId)
   const extension = path.extname(file.name).toLowerCase()
-  if (!['.png', '.jpg', '.jpeg', '.webp', '.mp4'].includes(extension) || file.size > 50 * 1024 * 1024 || file.size === 0) throw new ApiError('INVALID_PARAMS', { message: 'Upload a PNG/JPG/WebP image or MP4 video, up to 50MB' })
+  if (!['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.wav', '.mp3', '.m4a'].includes(extension) || file.size > 50 * 1024 * 1024 || file.size === 0) throw new ApiError('INVALID_PARAMS', { message: 'Upload a PNG/JPG/WebP image, MP4 video or WAV/MP3/M4A voice sample, up to 50MB' })
   const relative = `references/${randomUUID()}${extension}`
   const destination = path.join(episodeDirectory(projectId, episodeId), relative)
   await mkdir(path.dirname(destination), { recursive: true })

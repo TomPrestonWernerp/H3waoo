@@ -1,0 +1,37 @@
+{
+  "frame": "Wide shot in the supplied wooden loft-bed dormitory. Four distinct students stand in the aisle, one beside each desk, listening toward the closed door. Each person appears once.",
+  "style": "Realistic cinematic photography, consistent natural proportions and materials.",
+  "seed": 20261015,
+  "references": [
+    {
+      "file": "waoowaoo/examples/continuity/scene.png",
+      "role": "scene",
+      "name": "寝室",
+      "description": "固定场景与人物外观"
+    },
+    {
+      "file": "waoowaoo/examples/continuity/character-1.png",
+      "role": "character",
+      "name": "角色1",
+      "description": "固定场景与人物外观"
+    },
+    {
+      "file": "waoowaoo/examples/continuity/character-2.png",
+      "role": "character",
+      "name": "角色2",
+      "description": "固定场景与人物外观"
+    },
+    {
+      "file": "waoowaoo/examples/continuity/character-3.png",
+      "role": "character",
+      "name": "角色3",
+      "description": "固定场景与人物外观"
+    },
+    {
+      "file": "waoowaoo/examples/continuity/character-4.png",
+      "role": "character",
+      "name": "角色4",
+      "description": "固定场景与人物外观"
+    }
+  ]
+}

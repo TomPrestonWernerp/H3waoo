@@ -72,7 +72,8 @@ export async function generateVideo(
         aspectRatio?: string     // '16:9' | '9:16'
         generateAudio?: boolean  // 仅 Seedance 1.5 Pro 支持
         lastFrameImageUrl?: string  // 首尾帧模式的尾帧图片
-        [key: string]: string | number | boolean | undefined
+        nativeAudio?: import('@/lib/local-production/native-audio').NativeAudio
+        [key: string]: string | number | boolean | import('@/lib/local-production/native-audio').NativeAudio | undefined
     }
 ): Promise<GenerateResult> {
     const selection = await resolveModelSelection(userId, modelKey, 'video')

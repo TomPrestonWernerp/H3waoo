@@ -1,0 +1,22 @@
+{
+  "repository": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+  "revision": "f982a07559d4a2f6c8744d840bf6fccab30eea96",
+  "models": [
+    {
+      "path": "runtime/models/vision/Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+      "size": 5027784800,
+      "lfs": {
+        "oid": "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"
+      },
+      "url": "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/f982a07559d4a2f6c8744d840bf6fccab30eea96/Qwen3VL-8B-Instruct-Q4_K_M.gguf?download=true"
+    },
+    {
+      "path": "runtime/models/vision/mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+      "size": 1159029824,
+      "lfs": {
+        "oid": "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38"
+      },
+      "url": "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/f982a07559d4a2f6c8744d840bf6fccab30eea96/mmproj-Qwen3VL-8B-Instruct-F16.gguf?download=true"
+    }
+  ]
+}

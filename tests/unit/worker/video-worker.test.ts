@@ -1,6 +1,7 @@
 import type { Job } from 'bullmq'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TASK_TYPE, type TaskJobData } from '@/lib/task/types'
+import type { VisualQualityReport } from '@/lib/local-production/visual-quality'
 
 type WorkerProcessor = (job: Job<TaskJobData>) => Promise<unknown>
 
@@ -11,6 +12,10 @@ type PanelRow = {
   videoPrompt: string | null
   description: string | null
   firstLastFramePrompt: string | null
+  characters:string|null
+  location:string|null
+  storyboardId:string
+  panelIndex:number
 }
 
 const workerState = vi.hoisted(() => ({
@@ -27,6 +32,7 @@ const utilsMock = vi.hoisted(() => ({
   getProjectModels: vi.fn(async () => ({ videoRatio: '16:9' })),
   resolveLipSyncVideoSource: vi.fn(async () => 'https://provider.example/lipsync.mp4'),
   resolveVideoSourceFromGeneration: vi.fn(async () => ({ url: 'https://provider.example/video.mp4' })),
+  stripLabelBar:vi.fn(async()=> 'data:image/png;base64,cG5n'),
   toSignedUrlIfCos: vi.fn((url: string | null) => (url ? `https://signed.example/${url}` : null)),
   uploadVideoSourceToCos: vi.fn(async () => 'cos/lip-sync/video.mp4'),
 }))
@@ -39,8 +45,14 @@ const prismaMock = vi.hoisted(() => ({
   },
   novelPromotionVoiceLine: {
     findUnique: vi.fn(),
+    findMany: vi.fn(),
   },
+  novelPromotionProject: { findUnique: vi.fn() },
 }))
+
+const inspectionBoundary=vi.hoisted(()=>({inspect:vi.fn(async():Promise<VisualQualityReport>=>({version:1,accepted:true,reports:[]})),record:vi.fn()}))
+vi.mock('@/lib/local-production/visual-quality',async original=>({...await original<typeof import('@/lib/local-production/visual-quality')>(),inspectLocalMedia:inspectionBoundary.inspect}))
+vi.mock('@/lib/local-production/accepted-media',()=>({recordAcceptedMedia:inspectionBoundary.record}))
 
 vi.mock('bullmq', () => ({
   Queue: class {
@@ -71,6 +83,7 @@ vi.mock('@/lib/workers/shared', () => ({
 }))
 vi.mock('@/lib/workers/utils', () => utilsMock)
 vi.mock('@/lib/prisma', () => ({ prisma: prismaMock }))
+vi.mock('@/lib/cos', () => ({ getSignedUrl: (key: string) => `/api/files/${key}` }))
 vi.mock('@/lib/media/outbound-image', () => ({
   normalizeToBase64ForGeneration: vi.fn(async (input: string) => input),
 }))
@@ -92,6 +105,7 @@ function buildPanel(overrides?: Partial<PanelRow>): PanelRow {
     videoPrompt: 'panel prompt',
     description: 'panel description',
     firstLastFramePrompt: null,
+    characters:JSON.stringify(['林浩']),location:null,storyboardId:'b1',panelIndex:0,
     ...(overrides || {}),
   }
 }
@@ -120,6 +134,7 @@ function buildJob(params: {
 describe('worker video processor behavior', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
+    inspectionBoundary.inspect.mockReset().mockResolvedValue({version:1,accepted:true,reports:[]})
     workerState.processor = null
 
     prismaMock.novelPromotionPanel.findUnique.mockResolvedValue(buildPanel())
@@ -143,6 +158,28 @@ describe('worker video processor behavior', () => {
     })
 
     await expect(processor!(job)).rejects.toThrow('VIDEO_MODEL_REQUIRED: payload.videoModel is required')
+  })
+  it('local H3 video -> passes saved character timbre and exact dialogue to joint generation, persists native audio mode', async () => {
+    prismaMock.novelPromotionVoiceLine.findMany.mockResolvedValue([{ speaker:'林浩', content:'先别出声。', lineIndex:0 }])
+    prismaMock.novelPromotionProject.findUnique.mockResolvedValue({characters:[{name:'林浩',customVoiceUrl:'voice/lin.wav',appearances:[{appearanceIndex:0,changeReason:'初始形象',imageUrl:'images/lin.png',imageUrls:JSON.stringify(['images/lin.png']),selectedIndex:0}]}],locations:[]})
+    prismaMock.novelPromotionPanel.findFirst.mockResolvedValue(null)
+    await workerState.processor!(buildJob({type:TASK_TYPE.VIDEO_PANEL,payload:{videoModel:'local::h3-ref2va-int8',generationOptions:{generateAudio:true,duration:5}}}))
+    const options=utilsMock.resolveVideoSourceFromGeneration.mock.calls[0][1].options
+    expect(options.nativeAudio).toEqual({speakers:[{name:'林浩',referenceAudioUrl:'/api/files/voice/lin.wav'}],lines:[{speaker:'林浩',text:'先别出声。',offscreen:false}]})
+    expect(prismaMock.novelPromotionPanel.update.mock.calls[0][0]).toEqual({where:{id:'panel-1'},data:{videoUrl:'cos/lip-sync/video.mp4',videoGenerationMode:'native-audio'}})
+  })
+
+  it('local H3 video fails physics twice -> never uploads or replaces the existing movie', async () => {
+    prismaMock.novelPromotionVoiceLine.findMany.mockResolvedValue([])
+    prismaMock.novelPromotionProject.findUnique.mockResolvedValue({characters:[{name:'林浩',appearances:[{appearanceIndex:0,changeReason:'初始形象',imageUrl:'images/lin.png',imageUrls:JSON.stringify(['images/lin.png']),selectedIndex:0}]}],locations:[]})
+    prismaMock.novelPromotionPanel.findFirst.mockResolvedValue(null)
+    inspectionBoundary.inspect.mockResolvedValue({version:1,accepted:false,reports:[{visible_count:1,accepted:false,identity_checks:[{name:'林浩',status:'pass',reason:'服装一致'}],scene:'pass',style:'pass',physics:'fail',continuity:'fail',issues:['人物穿过门板'],correction:'Keep the door solid and the person inside the room'}]})
+    await expect(workerState.processor!(buildJob({type:TASK_TYPE.VIDEO_PANEL,payload:{videoModel:'local::h3-ref2va-int8',generationOptions:{generateAudio:true,duration:5}}}))).rejects.toThrow('视频自检未通过')
+    expect(utilsMock.resolveVideoSourceFromGeneration.mock.calls).toHaveLength(2)
+    expect(utilsMock.resolveVideoSourceFromGeneration.mock.calls[1][1].options.prompt).toContain('Keep the door solid')
+    expect(utilsMock.uploadVideoSourceToCos.mock.calls).toEqual([])
+    expect(prismaMock.novelPromotionPanel.update.mock.calls).toEqual([])
+    expect(inspectionBoundary.record.mock.calls).toEqual([])
   })
 
   it('VIDEO_PANEL: 透传异步轮询返回的下载头到 COS 上传', async () => {

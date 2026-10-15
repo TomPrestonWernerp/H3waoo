@@ -15,6 +15,8 @@ from urllib.request import Request, urlopen
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
+from local_voice import LocalVoiceEngine, MODEL_NAMES
+from local_vision import VISION_MODEL, VISION_PROJECTOR, inspect_visual
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("LOCAL_PRODUCTION_ROOT", ROOT / "data/local-production")).resolve()
@@ -60,36 +62,38 @@ def release_models() -> None:
             LLAMA.wait(timeout=10)
         LLAMA = None
     if TTS is not None:
+        TTS.release()
         TTS = None
-        gc.collect()
-        import torch
-        torch.cuda.empty_cache()
 
 
 def activate(stage: str) -> None:
     global ACTIVE
-    if stage == ACTIVE:
-        return
-    release_models()
-    if stage in {"text", "voice", "idle"}:
+    if stage in {"text", "voice", "vision", "idle"}:
         queue = request_json("http://127.0.0.1:8188/queue")
         if queue.get("queue_running") or queue.get("queue_pending"):
             raise ValueError("ComfyUI has another active task. Finish or cancel it before switching models.")
+    if stage == ACTIVE:
+        return
+    release_models()
+    if stage in {"text", "voice", "vision", "idle"}:
         request_json("http://127.0.0.1:8188/free", {"unload_models": True, "free_memory": True})
     ACTIVE = stage
 
 
-def start_llama() -> None:
+def start_llama(mode: str = 'text') -> None:
     global LLAMA
-    activate("text")
+    activate(mode)
     if LLAMA is not None and LLAMA.poll() is None:
         return
     executable = checked_path(str(ROOT / "runtime/llama/llama-server.exe"))
-    model = checked_path(str(MODELS / "llm/Qwen3-8B-Q4_K_M.gguf"))
+    model = checked_path(str(MODELS / ('vision/' + VISION_MODEL if mode == 'vision' else 'llm/Qwen3-8B-Q4_K_M.gguf')))
     logs = ROOT / "runtime/logs"
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / "llama.log").open("ab") as output:
-        LLAMA = subprocess.Popen([str(executable), "-m", str(model), "--host", "127.0.0.1", "--port", "8081", "-ngl", "99", "-c", "16384", "-np", "1", "--jinja"], stdout=output, stderr=output, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        arguments = [str(executable), "-m", str(model), "--host", "127.0.0.1", "--port", "8081", "-ngl", "99", "-c", "16384", "-np", "1", "--jinja"]
+        if mode == 'vision':
+            arguments += ['--mmproj', str(checked_path(str(MODELS / 'vision' / VISION_PROJECTOR))), '--image-max-tokens', '1024']
+        LLAMA = subprocess.Popen(arguments, stdout=output, stderr=output, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for _ in range(180):
         if LLAMA.poll() is not None:
             raise ValueError("llama-server exited; see runtime/logs/llama.log")
@@ -130,7 +134,7 @@ async def value_error_handler(_request, exception: ValueError):
 
 
 class StageRequest(BaseModel):
-    stage: str = Field(pattern="^(text|image|voice|video|idle)$")
+    stage: str = Field(pattern="^(text|image|voice|vision|video|idle)$")
 
 
 @app.get("/health")
@@ -153,6 +157,10 @@ def models():
     tts = MODELS / 'tts/Qwen3-TTS-12Hz-0.6B-CustomVoice'
     if all((tts / name).is_file() for name in ['config.json', 'model.safetensors', 'speech_tokenizer/config.json', 'speech_tokenizer/model.safetensors']):
         installed.append('qwen3-tts-0.6b')
+    for kind, model_id in [('design', 'qwen3-tts-1.7b-design'), ('clone', 'qwen3-tts-1.7b-base')]:
+        directory = MODELS / 'tts' / MODEL_NAMES[kind]
+        if all((directory / name).is_file() for name in ['config.json', 'model.safetensors', 'speech_tokenizer/config.json', 'speech_tokenizer/model.safetensors']):
+            installed.append(model_id)
     return {'models': installed}
 
 
@@ -181,28 +189,57 @@ class VoiceRequest(BaseModel):
     destination: str
 
 
+def voice_engine():
+    global TTS
+    if TTS is None:
+        TTS = LocalVoiceEngine(MODELS, DATA)
+    return TTS
+
+
+class VoiceDesignRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=80)
+    voice_prompt: str = Field(min_length=1, max_length=500)
+    preview_text: str = Field(min_length=5, max_length=200)
+    language: str = Field(default='zh', pattern='^(zh|en)$')
+
+
+@app.post('/voice-design')
+def design_voice(body: VoiceDesignRequest):
+    with LOCK:
+        activate('voice')
+        return voice_engine().design(body.user_id, body.voice_prompt, body.preview_text, body.language)
+
+
+class VoiceCloneRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=80)
+    voice_id: str | None = None
+    reference_audio_base64: str | None = None
+    text: str = Field(min_length=1, max_length=1000)
+    language: str = Field(default='zh', pattern='^(zh|en)$')
+
+
+@app.post('/voice-clone')
+def clone_voice(body: VoiceCloneRequest):
+    with LOCK:
+        activate('voice')
+        return voice_engine().clone(body.user_id, body.voice_id, body.text, body.language, body.reference_audio_base64)
+
+
 @app.post("/voice")
 def voice(body: VoiceRequest):
-    global TTS
     with LOCK:
         activate("voice")
-        import torch
-        import soundfile as sf
-        from qwen_tts import Qwen3TTSModel
-        if not torch.cuda.is_available():
-            raise ValueError("CUDA is unavailable; no implicit CPU fallback is permitted")
-        if TTS is None:
-            TTS = Qwen3TTSModel.from_pretrained(str(MODELS / "tts/Qwen3-TTS-12Hz-0.6B-CustomVoice"), device_map="cuda:0", dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True)
-        wavs, sample_rate = TTS.generate_custom_voice(text=body.text, language="Chinese", speaker=body.voice)
+        engine = voice_engine()
+        wavs, sample_rate = engine.load('preset').generate_custom_voice(text=body.text, language="Chinese", speaker=body.voice)
+        audio, duration = engine.audio_bytes(wavs[0], sample_rate)
         destination = checked_path(body.destination, must_exist=False)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        sf.write(destination, wavs[0], sample_rate)
-        return {"file": str(destination), "duration": len(wavs[0]) / sample_rate, "sampleRate": sample_rate}
+        destination.write_bytes(audio)
+        return {"file": str(destination), "duration": duration, "sampleRate": sample_rate}
 
 
 class SegmentRequest(BaseModel):
     video: str
-    voice: str
     destination: str
     subtitle: str
     duration: float = Field(ge=2, le=10)
@@ -220,15 +257,32 @@ def segment(body: SegmentRequest):
     with LOCK:
         activate("idle")
         video = checked_path(body.video)
-        audio = checked_path(body.voice)
         destination = checked_path(body.destination, must_exist=False)
         destination.parent.mkdir(parents=True, exist_ok=True)
         subtitle = destination.with_suffix(".srt")
         subtitle.write_text(f"1\n00:00:00,000 --> {timestamp(body.duration)}\n{body.subtitle}\n", encoding="utf8")
         filters = f"scale={body.width}:{body.height}:force_original_aspect_ratio=decrease,pad={body.width}:{body.height}:(ow-iw)/2:(oh-ih)/2,fps=24,subtitles={subtitle.name}:force_style='FontName=Microsoft YaHei,FontSize=20,Outline=1'"
-        # Explicit voice-only mix avoids duplicate H3 dialogue. Original H3 audio remains in the source clip.
-        ffmpeg(["-i", str(video), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-vf", filters, "-af", "apad", "-t", str(body.duration), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(destination)], cwd=destination.parent)
+        # A required source audio map fails explicitly if H3 produced no audio.
+        # Copy the native track: no post-dubbing and no re-encoding of the sound.
+        ffmpeg(["-i", str(video), "-map", "0:v:0", "-map", "0:a:0", "-vf", filters, "-t", str(body.duration), "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(destination)], cwd=destination.parent)
         return {"file": str(destination), "duration": body.duration}
+
+
+class PrepareAudioRequest(BaseModel):
+    source: str
+    destination: str
+
+
+@app.post('/prepare-audio')
+def prepare_audio(body: PrepareAudioRequest):
+    source = checked_path(body.source)
+    destination = checked_path(body.destination, must_exist=False)
+    if source == destination:
+        raise ValueError('Audio source and destination must differ')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # One short speech sample conditions timbre; it is never mixed into the final video.
+    ffmpeg(['-i', str(source), '-map', '0:a:0', '-t', '12', '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', str(destination)])
+    return {'file': str(destination)}
 
 
 class ConcatRequest(BaseModel):
@@ -287,6 +341,43 @@ def probe_media(body: ProbeRequest):
         raise ValueError('Media decoding failed: ' + details[-1000:])
     seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
     return {'duration': seconds, 'width': int(video[1]) if video else 0, 'height': int(video[2]) if video else 0, 'hasVideo': video is not None, 'hasAudio': 'Audio:' in details}
+
+
+class VisualReference(BaseModel):
+    file: str
+    name: str
+    role: str = Field(pattern='^(scene|character|continuity|composition)$')
+
+
+class VisualCheckRequest(BaseModel):
+    source: str
+    kind: str = Field(pattern='^(image|video)$')
+    references: list[VisualReference]
+    expected_names: list[str]
+    expectation: str = Field(min_length=1, max_length=12000)
+
+
+@app.post('/visual-check')
+def visual_check(body: VisualCheckRequest):
+    with LOCK:
+        source = checked_path(body.source)
+        references = [{'file': str(checked_path(item.file)), 'name': item.name, 'role': item.role} for item in body.references]
+        candidates = [source]
+        if body.kind == 'video':
+            probe = probe_media(ProbeRequest(source=str(source)))
+            if not probe['hasAudio'] or not probe['hasVideo']:
+                raise ValueError('Native H3 video must contain both video and audio')
+            candidates = []
+            import math
+            count = max(3, math.ceil(probe['duration']) + 1)
+            for index in range(count):
+                ratio = 0.02 + 0.96 * index / (count - 1)
+                frame = source.with_name(source.stem + f'-check-frame-{index}.png')
+                ffmpeg(['-ss', str(probe['duration'] * ratio), '-i', str(source), '-frames:v', '1', str(frame)])
+                candidates.append(frame)
+        start_llama('vision')
+        return inspect_visual(candidates, references, body.expected_names, body.expectation,
+                              lambda params: request_json('http://127.0.0.1:8081/v1/chat/completions', params, timeout=900))
 
 
 @app.post('/prepare-image')

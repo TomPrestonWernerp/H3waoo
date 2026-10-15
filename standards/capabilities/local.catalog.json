@@ -2,5 +2,7 @@
   {"modelType":"llm","provider":"local","modelId":"qwen3-8b-q4","capabilities":{"llm":{}}},
   {"modelType":"image","provider":"local","modelId":"flux2-klein-4b","capabilities":{"image":{"resolutionOptions":["local-quality"]}}},
   {"modelType":"video","provider":"local","modelId":"h3-ref2va-int8","capabilities":{"video":{"generationModeOptions":["normal"],"durationOptions":[2,3,4,5,6,7,8,9,10],"fpsOptions":[24],"resolutionOptions":["local-quality"],"firstlastframe":false,"supportGenerateAudio":true,"generateAudioOptions":[true]}}},
-  {"modelType":"audio","provider":"local","modelId":"qwen3-tts-0.6b","capabilities":{"audio":{"voiceOptions":["Vivian","Serena","Ryan","Aiden","Dylan","Eric","Ono_Anna","Sohee","Uncle_Fu"],"rateOptions":["1"]}}}
+  {"modelType":"audio","provider":"local","modelId":"qwen3-tts-0.6b","capabilities":{"audio":{"voiceOptions":["Vivian","Serena","Ryan","Aiden","Dylan","Eric","Ono_Anna","Sohee","Uncle_Fu"],"rateOptions":["1"]}}},
+  {"modelType":"audio","provider":"local","modelId":"qwen3-tts-1.7b-design","capabilities":{"audio":{}}},
+  {"modelType":"audio","provider":"local","modelId":"qwen3-tts-1.7b-base","capabilities":{"audio":{}}}
 ]

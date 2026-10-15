@@ -18,6 +18,12 @@ import { normalizeToBase64ForGeneration } from '@/lib/media/outbound-image'
 import { resolveBuiltinCapabilitiesByModelKey } from '@/lib/model-capabilities/lookup'
 import { parseModelKeyStrict } from '@/lib/model-config-contract'
 import { getProviderConfig } from '@/lib/api-config'
+import { panelNativeAudio } from '@/lib/local-production/panel-audio'
+import { resolveNovelData } from './handlers/image-task-handler-shared'
+import { panelContinuityReferences, preparePanelReference } from '@/lib/local-production/panel-continuity'
+import { previousSceneReference } from '@/lib/local-production/panel-sequence'
+import { inspectLocalMedia, qualityFeedback } from '@/lib/local-production/visual-quality'
+import { recordAcceptedMedia } from '@/lib/local-production/accepted-media'
 
 const VIDEO_INPUT_MAX_DIMENSION = 2048
 
@@ -46,7 +52,7 @@ async function downsizeBase64ForVideo(dataUrl: string): Promise<string> {
 type AnyObj = Record<string, unknown>
 type VideoOptionValue = string | number | boolean
 type VideoOptionMap = Record<string, VideoOptionValue>
-type VideoGenerationMode = 'normal' | 'firstlastframe'
+type VideoGenerationMode = 'normal' | 'firstlastframe' | 'native-audio'
 type PanelRecord = NonNullable<Awaited<ReturnType<typeof prisma.novelPromotionPanel.findUnique>>>
 
 function extractGenerationOptions(payload: AnyObj): VideoOptionMap {
@@ -160,19 +166,38 @@ async function generateVideoForPanel(
     }
   }
 
-  const generatedVideo = await resolveVideoSourceFromGeneration(job, {
+  const nativeAudio = model === 'local::h3-ref2va-int8' ? await panelNativeAudio(job.data.projectId, panel.id) : undefined
+  const generate = (feedback='') => resolveVideoSourceFromGeneration(job, {
     userId: job.data.userId,
     modelId: model,
     imageUrl: sourceImageBase64,
     options: {
-      prompt,
+      prompt:feedback ? `${prompt}\nCorrect the rejected result: ${feedback}` : prompt,
       ...(projectVideoRatio ? { aspectRatio: projectVideoRatio } : {}),
       ...generationOptions,
       generationMode,
+      ...(nativeAudio ? { nativeAudio } : {}),
       ...(typeof requestedGenerateAudio === 'boolean' ? { generateAudio: requestedGenerateAudio } : {}),
       ...(lastFrameImageBase64 ? { lastFrameImageUrl: lastFrameImageBase64 } : {}),
     },
   })
+  let generatedVideo=await generate()
+  let inspection:Awaited<ReturnType<typeof inspectLocalMedia>>|undefined
+  if(nativeAudio){
+    const references=panelContinuityReferences(await resolveNovelData(job.data.projectId),panel)
+    const previous=await previousSceneReference(panel,references)
+    if(previous)references.push(previous)
+    references.push({url:sourceImageBase64,role:'continuity',name:'approved-opening-frame',description:'The exact approved opening composition; preserve identities, outfits and environment throughout the shot'})
+    const prepared=await Promise.all(references.map(async item=>({...item,url:await preparePanelReference(item)})))
+    for(let attempt=0;attempt<2;attempt++){
+      inspection=await inspectLocalMedia({source:generatedVideo.url,kind:'video',references:prepared,expectation:prompt,taskId:job.data.taskId,checkpoint:()=>assertTaskActive(job,'video_visual_quality_gate'),progress:async(message)=>{await reportTaskProgress(job,90,{stage:'visual_quality_gate',message,displayMode:'detail'})}})
+      if(inspection.accepted)break
+      const feedback=qualityFeedback(inspection)
+      if(attempt===1)throw new Error(`视频自检未通过，未写入成片：${feedback.slice(0,800)}`)
+      await reportTaskProgress(job,40,{stage:'visual_quality_rejected',message:`视频自检不通过，按反馈重试一次：${feedback.slice(0,500)}`,displayMode:'detail'})
+      generatedVideo=await generate(feedback)
+    }
+  }
 
   let downloadHeaders: Record<string, string> | undefined
   const videoSource = generatedVideo.url
@@ -190,7 +215,8 @@ async function generateVideoForPanel(
   }
 
   const cosKey = await uploadVideoSourceToCos(videoSource, 'panel-video', panel.id, downloadHeaders)
-  return { cosKey, generationMode }
+  if(inspection)await recordAcceptedMedia(cosKey,inspection)
+  return { cosKey, generationMode: nativeAudio ? 'native-audio' : generationMode }
 }
 
 async function handleVideoPanelTask(job: Job<TaskJobData>) {

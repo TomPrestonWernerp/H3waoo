@@ -26,7 +26,8 @@ export async function editorAssets(projectId: string, episodeId: string): Promis
   for (const board of boards) for (const panel of board.panels) {
     if (!panel.videoUrl) continue
     if (!panel.duration || panel.duration <= 0) throw new Error(`分镜 ${panel.panelIndex + 1} 缺少真实视频时长，请先完成生成或导入视频`)
-    const voice = voices.find((item) => item.matchedPanelId === panel.id)
+    // Native H3 dialogue is already in the video. Attaching a second voice would mute/replace it.
+    const voice = panel.videoGenerationMode === 'native-audio' ? undefined : voices.find((item) => item.matchedPanelId === panel.id)
     assets.push({ id: panel.id, kind: 'video', name: `分镜 ${panel.panelNumber ?? panel.panelIndex + 1}`, src: url(panel.videoUrl), duration: panel.duration, description: panel.description || panel.videoPrompt || '', panelId: panel.id, storyboardId: board.id, voice: voice?.audioUrl ? { src: url(voice.audioUrl), text: voice.content, duration: (voice.audioDuration || 0) / 1000, id: voice.id } : undefined })
   }
   return [...assets, ...imported]

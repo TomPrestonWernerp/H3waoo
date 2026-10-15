@@ -1,6 +1,6 @@
 export type LocalQuality = 'preview' | 'quality'
 export type LocalOperation = 'plan' | 'episode' | 'render' | 'edit'
-export interface LocalCharacter { id: string; name: string; description: string; voice: string; reference?: string }
+export interface LocalCharacter { id: string; name: string; description: string; voice: string; reference?: string; voiceReference?: string }
 export interface LocalLocation { id: string; name: string; description: string; reference?: string }
 export interface LocalShot {
   id: string
@@ -23,6 +23,7 @@ export interface LocalManifest {
   planHash: string
   artifacts: Record<string, LocalArtifact>
   executions: Record<string, ComfyExecution>
+  inspections?: Record<string, import('./visual-quality').VisualQualityReport>
 }
 export interface LocalContext {
   taskId: string

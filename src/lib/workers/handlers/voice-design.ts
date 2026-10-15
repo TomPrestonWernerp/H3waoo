@@ -4,6 +4,8 @@ import { getProviderConfig } from '@/lib/api-config'
 import { reportTaskProgress } from '@/lib/workers/shared'
 import { assertTaskActive } from '@/lib/workers/utils'
 import { TASK_TYPE, type TaskJobData } from '@/lib/task/types'
+import { localDeploymentEnabled } from '@/lib/local-production/model-definitions'
+import { designLocalVoice } from '@/lib/local-production/voice'
 
 function readRequiredString(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) {
@@ -41,14 +43,21 @@ export async function handleVoiceDesignTask(job: Job<TaskJobData>) {
   })
   await assertTaskActive(job, 'voice_design_submit')
 
-  const { apiKey } = await getProviderConfig(job.data.userId, 'qwen')
   const input: VoiceDesignInput = {
     voicePrompt,
     previewText,
     preferredName,
     language,
   }
-  const designed = await createVoiceDesign(input, apiKey)
+  const designed = localDeploymentEnabled()
+    ? await designLocalVoice(input, job.data.userId, {
+      checkpoint: () => assertTaskActive(job, 'local_voice_design'),
+      waiting: async (running, pending) => {
+        await reportTaskProgress(job, 25, { stage: 'local_gpu_wait', stageLabel: '等待显卡空闲', displayMode: 'detail',
+          message: `等待显卡空闲：ComfyUI 正在运行 ${running} 个任务、排队 ${pending} 个。结束后自动设计本地声音。` })
+      },
+    })
+    : await createVoiceDesign(input, (await getProviderConfig(job.data.userId, 'qwen')).apiKey)
   if (!designed.success) {
     throw new Error(designed.error || '声音设计失败')
   }
