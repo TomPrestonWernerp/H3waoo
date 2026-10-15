@@ -55,4 +55,28 @@ describe('local storyboard continuity', () => {
     expect(prompt).toContain('Visual style throughout this project: Muted green film stock, soft shadows, fixed blue wardrobe.')
     expect(prompt).toContain('Nighttime, dim warm indoor light, no daylight')
   })
+  it('Chinese-only camera and poses -> requests a corrected translation instead of failing the image task immediately', async () => {
+    const subjects=['林浩','陈默','胖子','阿杰'].map((_,i)=>({id:`CHARACTER_${i+1}`,pose:'原地站稳，望向房门'}))
+    boundary.chat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'中景',lighting:'夜间',subjects})}}]})
+      .mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'Wide shot',lighting:'Night',subjects:subjects.map(item=>({...item,pose:'standing still and looking at the closed door'}))})}}]})
+    const result=await localPanelPrompt(panel,panelContinuityReferences(fixture(),panel),'realistic')
+    expect(boundary.chat.mock.calls).toHaveLength(2)
+    expect(result).toContain('林浩: standing still and looking at the closed door')
+    expect(result).toContain('Visible cast: exactly 4 people')
+    expect(boundary.chat.mock.calls[1][1].at(-1).content).toContain('camera')
+    expect(boundary.chat.mock.calls[0][3].jsonSchema.properties.subjects.minItems).toBe(4)
+  })
+  it('short valid English fields -> accepts real translation without the arbitrary eight-word threshold', async () => {
+    const single={...panel,location:'室内',characters:JSON.stringify(['林浩'])}
+    const refs=panelContinuityReferences(fixture(),{...single,location:panel.location})
+    boundary.chat.mockResolvedValue({choices:[{message:{content:JSON.stringify({camera:'Close-up',lighting:'Dim',subjects:[{id:'CHARACTER_1',pose:'Listening'}]})}}]})
+    expect(await localPanelPrompt(single,refs,'realistic')).toContain('林浩: Listening')
+    expect(boundary.chat.mock.calls).toHaveLength(1)
+  })
+  it('English camera and lighting cannot hide untranslated Chinese subject poses', async () => {
+    boundary.chat.mockResolvedValue({choices:[{message:{content:JSON.stringify({camera:'Wide cinematic shot from an eye level angle',lighting:'Dim warm light at night',subjects:[{id:'CHARACTER_1',pose:'站在房门前'}]})}}]})
+    const single={...panel,characters:JSON.stringify(['林浩'])}
+    await expect(localPanelPrompt(single,panelContinuityReferences(fixture(),single),'realistic')).rejects.toThrow('英文')
+    expect(boundary.chat.mock.calls).toHaveLength(2)
+  })
 })

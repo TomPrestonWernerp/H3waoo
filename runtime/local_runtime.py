@@ -168,14 +168,18 @@ class ChatRequest(BaseModel):
     messages: list[dict[str, str]]
     json_output: bool = True
     temperature: float = Field(default=0.4, ge=0, le=2)
+    json_schema: dict[str, object] | None = None
+    max_tokens: int = Field(default=8192, ge=128, le=8192)
 
 
 @app.post("/chat")
 def chat(body: ChatRequest):
     with LOCK:
         start_llama()
-        params = {"model": "local", "messages": body.messages, "temperature": body.temperature, "max_tokens": 8192, "chat_template_kwargs": {"enable_thinking": False}}
-        if body.json_output:
+        params = {"model": "local", "messages": body.messages, "temperature": body.temperature, "max_tokens": body.max_tokens, "chat_template_kwargs": {"enable_thinking": False}}
+        if body.json_schema is not None:
+            params['response_format'] = {'type': 'json_schema', 'json_schema': {'name': 'local_response', 'strict': True, 'schema': body.json_schema}}
+        elif body.json_output:
             params['response_format'] = {'type': 'json_object'}
         result = request_json("http://127.0.0.1:8081/v1/chat/completions", params, timeout=900)
         if result['choices'][0]['finish_reason'] == 'length':

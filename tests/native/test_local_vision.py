@@ -75,6 +75,30 @@ class LocalVisionTests(unittest.TestCase):
         self.assertEqual(len(self.calls),3)
         self.assertEqual([len([part for part in call['messages'][1]['content'] if part['type']=='image_url']) for call in self.calls],[5,5,5])
 
+    def test_truncated_report_is_reinspected_with_bounded_output_and_preserves_rejection(self):
+        calls = 0
+        def infer(params):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                response = self.infer(params)
+                response['choices'][0]['finish_reason'] = 'length'
+                return response
+            return self.infer(params,physics='fail',issues=['人物悬空'],correction='Keep feet on the floor')
+        result=inspect_visual([self.image],self.references(1),['person-0'],'One standing person',infer)
+        self.assertFalse(result['accepted'])
+        self.assertEqual(calls,2)
+        self.assertEqual(result['reports'][0]['physics'],'fail')
+        schema=self.calls[0]['response_format']['json_schema']['schema']
+        self.assertEqual(schema['properties']['identity_checks']['maxItems'],1)
+        self.assertEqual(schema['properties']['issues']['maxItems'],6)
+        self.assertEqual(schema['properties']['correction']['maxLength'],600)
+        self.assertEqual(self.calls[0]['max_tokens'],4096)
+
+    def test_repeated_truncation_never_releases_the_candidate(self):
+        with self.assertRaisesRegex(ValueError,'truncated'):
+            inspect_visual([self.image],self.references(1),['person-0'],'One person',lambda params:{'choices':[{'finish_reason':'length','message':{'content':'{"visible_count":'}}]})
+
 
 if __name__ == '__main__':
     unittest.main()

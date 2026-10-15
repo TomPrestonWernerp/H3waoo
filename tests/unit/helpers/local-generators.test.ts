@@ -101,4 +101,11 @@ describe('local generator adapter', () => {
     expect(JSON.parse(call?.[1].body)).toEqual({ messages: [{ role: 'user', content: '返回角色数组' }], temperature: 0.4, json_output: false })
     expect(stages).toEqual(['idle'])
   })
+  it('structured storyboard -> forwards schema and token budget through the actual local HTTP client', async () => {
+    const schema={type:'object',properties:{camera:{type:'string',pattern:'^[ -~]+$'}}}
+    await localChatCompletion('local::qwen3-8b-q4',[{role:'user',content:'只翻译分镜'}],0.1,{jsonSchema:schema,maxTokens:4096})
+    const call=boundary.http.mock.calls.find(entry=>entry[0].endsWith('/chat'))
+    expect(JSON.parse(call?.[1].body)).toEqual({messages:[{role:'user',content:'只翻译分镜'}],temperature:0.1,json_output:true,json_schema:schema,max_tokens:4096})
+    expect(stages).toEqual(['idle'])
+  })
 })

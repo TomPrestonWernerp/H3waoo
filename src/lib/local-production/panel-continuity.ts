@@ -1,6 +1,6 @@
 import { getSignedUrl } from '@/lib/cos'
 import { getArtStylePrompt, PRIMARY_APPEARANCE_INDEX } from '@/lib/constants'
-import { localChatCompletion } from '@/lib/llm/local-completion'
+import { translatePanelFrame } from './panel-frame'
 import sharp from 'sharp'
 import { stripLabelBar } from '@/lib/workers/utils'
 import { findCharacterByName, parseImageUrls, parsePanelCharacterReferences, resolveNovelData } from '@/lib/workers/handlers/image-task-handler-shared'
@@ -65,23 +65,6 @@ export function composePanelPrompt(frame: string, references: PanelReference[], 
 export async function localPanelPrompt(panel: Panel, references: PanelReference[], artStyle: string | null, customStyle?: string | null): Promise<string> {
   if (!artStyle && !customStyle?.trim()) throw new Error('请先设置项目画面风格')
   const people = references.filter((item) => item.role === 'character')
-  const ids = people.map((_, index) => `CHARACTER_${index + 1}`)
-  const replaceNames = (text: string | null) => people.reduce((value, person, index) => value.split(person.name).join(ids[index]), text || '')
-  const completion = await localChatCompletion('local::qwen3-8b-q4', [
-    {role:'system',content:`Translate this storyboard into one frozen image. Return ONLY JSON {"camera":"English shot size and angle","lighting":"English lighting","subjects":[{"id":"CHARACTER_1","pose":"one English frozen pose and exact position"}]}. Include EXACTLY the supplied IDs, once each. NEVER describe any other person, zombie, creature, background event or architecture. The reference image defines all architecture. For each subject describe the final pose only, not a sequence: "standing at the closed door with one eye at the peephole", NOT "gets off bed, walks and looks outside". Everything outside a closed door is invisible. A door peephole is at adult eye height: looking through it requires standing upright, never lying on the floor. No walking/camera motion/action sequence. Use concise ENGLISH for every field. No Chinese except supplied IDs. Do not repeat ages or invent clothes: reference portraits define appearance. /no_think`},
-    {role:'user',content:JSON.stringify({description:replaceNames(panel.description),shotType:panel.shotType,location:panel.location,visibleSubjects:ids})},
-  ],0.1)
-  const parsed=JSON.parse(completion.choices[0].message.content!) as {camera?:unknown;lighting?:unknown;subjects?:unknown}
-  if(typeof parsed.camera!=='string'||typeof parsed.lighting!=='string'||!Array.isArray(parsed.subjects)) throw new Error('本地模型未返回有效单帧构图')
-  const subjects=parsed.subjects as {id?:unknown;pose?:unknown}[]
-  if(subjects.length!==ids.length||JSON.stringify(subjects.map(item=>item.id).sort())!==JSON.stringify([...ids].sort())
-    ||subjects.some(item=>typeof item.pose!=='string'||item.pose.length>600)) throw new Error('本地分镜描述未保留准确角色名单，请检查分镜后重试')
-  const poses=subjects.map(item=>{
-    const index=ids.indexOf(String(item.id))
-    return `${people[index].name}: ${item.pose}`
-  })
-  const lighting = /夜|night/i.test(panel.location || '') ? 'Nighttime, dim warm indoor light, no daylight' : parsed.lighting
-  const frame=`${parsed.camera}. ${lighting}. ${poses.join('. ')}.`
-  if((frame.match(/[a-zA-Z]+/g)||[]).length<8) throw new Error('本地模型未输出有效英文分镜描述，请重试，未提交不准确的生图任务')
+  const frame = await translatePanelFrame(panel, people.map(person => person.name))
   return composePanelPrompt(frame,references,customStyle?.trim() || getArtStylePrompt(artStyle!,'en'))
 }
