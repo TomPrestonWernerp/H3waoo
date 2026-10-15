@@ -115,6 +115,17 @@ function extractErrorInfo(error: unknown): { name?: string; code?: string; messa
 }
 
 export function toFetchableUrl(inputUrl: string): string {
+  const internalBase = isLocalStorage ? process.env.INTERNAL_APP_URL : undefined
+  if (internalBase) {
+    const internal = new URL(internalBase)
+    if (internal.protocol !== 'http:' || !['127.0.0.1', 'localhost', 'host.docker.internal'].includes(internal.hostname)) throw new Error('INTERNAL_APP_URL must use local HTTP')
+    if (inputUrl.startsWith('/')) return `${internal.origin}${inputUrl}`
+    if (inputUrl.startsWith('http://') || inputUrl.startsWith('https://')) {
+      const source = new URL(inputUrl)
+      const publicOrigin = new URL(process.env.NEXTAUTH_URL || 'http://localhost:3000').origin
+      if (source.origin === publicOrigin && (source.pathname.startsWith('/api/files/') || source.pathname.startsWith('/m/'))) return `${internal.origin}${source.pathname}${source.search}`
+    }
+  }
   if (inputUrl.startsWith('http://') || inputUrl.startsWith('https://') || inputUrl.startsWith('data:')) {
     return inputUrl
   }

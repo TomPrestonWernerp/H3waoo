@@ -17,6 +17,7 @@ import { getTaskFlowMeta } from '@/lib/llm-observe/stage-pipeline'
 import type { Locale } from '@/i18n/routing'
 import { attachTaskToRun, createRun } from '@/lib/run-runtime/service'
 import { isAiTaskType, workflowTypeFromTaskType } from '@/lib/run-runtime/workflow'
+import { getBillingMode } from '@/lib/billing/mode'
 
 export function toObject(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
@@ -115,9 +116,14 @@ export async function submitTask(params: {
       locale: params.locale,
     },
   }
-  const computedBillingInfo = isBillableTaskType(params.type)
+  const billingDisabled = await getBillingMode() === 'OFF'
+  const computedBillingInfo: TaskBillingInfo | null = billingDisabled ? { billable: false, source: 'task', status: 'skipped' } : isBillableTaskType(params.type)
     ? buildDefaultTaskBillingInfo(params.type, normalizedPayload)
     : null
+  // Reject before creating a run: a rejected submission must never leave a recoverable running console.
+  if (!billingDisabled && isBillableTaskType(params.type) && !computedBillingInfo?.billable) {
+    throw new ApiError('INVALID_PARAMS', { message: `missing server-generated billingInfo for billable task type: ${params.type}` })
+  }
   const resolvedBillingInfo = computedBillingInfo || params.billingInfo || null
 
   const { task, deduped } = await createTask({
@@ -160,12 +166,6 @@ export async function submitTask(params: {
   }
 
   let preparedBillingInfo = (task.billingInfo || resolvedBillingInfo || null) as TaskBillingInfo | null
-  if (!deduped && isBillableTaskType(params.type) && (!computedBillingInfo || !computedBillingInfo.billable)) {
-    await markTaskFailed(task.id, 'INVALID_PARAMS', `missing server-generated billingInfo for billable task type: ${params.type}`)
-    throw new ApiError('INVALID_PARAMS', {
-      message: `missing server-generated billingInfo for billable task type: ${params.type}`,
-    })
-  }
 
   if (!deduped && preparedBillingInfo) {
     try {

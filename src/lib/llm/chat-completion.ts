@@ -18,6 +18,7 @@ import {
   mapReasoningEffort,
 } from './utils'
 import { shouldUseOpenAIReasoningProviderOptions } from './reasoning-capability'
+import { localChatCompletion } from './local-completion'
 import {
   _ulogError,
   _ulogWarn,
@@ -72,6 +73,7 @@ export async function chatCompletion(
   const resolvedModelId = selection.modelId
   const provider = selection.provider
   const providerKey = getProviderKey(provider).toLowerCase()
+  if (providerKey === 'local') return localChatCompletion(selection.modelKey, messages, options.temperature ?? 0.4)
 
   const {
     temperature = 0.7,

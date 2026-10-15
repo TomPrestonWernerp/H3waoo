@@ -9,6 +9,7 @@ import { getLLMTaskPolicy } from './task-policy'
 import { getTaskFlowMeta } from './stage-pipeline'
 import { resolveRequiredTaskLocale } from '@/lib/task/resolve-locale'
 import { getProjectModelConfig, getUserModelConfig } from '@/lib/config-service'
+import { getBillingMode } from '@/lib/billing/mode'
 
 export function toObject(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
@@ -115,7 +116,7 @@ export async function maybeSubmitLLMTask(params: {
     }
   }
 
-  const billingInfo = isBillableTaskType(params.type)
+  const billingInfo = await getBillingMode() !== 'OFF' && isBillableTaskType(params.type)
     ? buildDefaultTaskBillingInfo(params.type, payload)
     : null
 

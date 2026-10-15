@@ -22,6 +22,7 @@ import { QwenTTSGenerator } from './audio'
 import { MinimaxVideoGenerator } from './minimax'
 import { ViduVideoGenerator } from './vidu'
 import { getProviderKey } from '@/lib/api-config'
+import { LocalImageGenerator, LocalVideoGenerator } from './local'
 
 /**
  * 根据 provider 创建图片生成器
@@ -36,6 +37,8 @@ export function createImageGenerator(provider: string, modelId?: string): ImageG
     const actualModelId = normalizeModelId(modelId)
     const providerKey = getProviderKey(provider).toLowerCase()
     switch (providerKey) {
+        case 'local':
+            return new LocalImageGenerator()
         case 'fal':
             return new FalBananaGenerator()
         case 'google':
@@ -67,6 +70,8 @@ export function createImageGenerator(provider: string, modelId?: string): ImageG
 export function createVideoGenerator(provider: string): VideoGenerator {
     const providerKey = getProviderKey(provider).toLowerCase()
     switch (providerKey) {
+        case 'local':
+            return new LocalVideoGenerator()
         case 'fal':
             return new FalVideoGenerator()
         case 'ark':

@@ -1221,9 +1221,12 @@ export const GET = apiHandler(async () => {
   const defaultModels = billingMode === 'OFF'
     ? rawDefaults
     : sanitizeDefaultModelsForBilling(rawDefaults)
+  const { discoverLocalModels } = await import('@/lib/local-production/model-catalog')
+  const localCatalog = await discoverLocalModels()
+  const localModels = localCatalog.models.map((model) => ({ ...model, price: 0, capabilities: findBuiltinCapabilities(model.type, model.provider, model.modelId) }))
   const capabilityDefaults = sanitizeCapabilitySelectionsAgainstModels(
     parseStoredCapabilitySelections(pref?.capabilityDefaults, 'capabilityDefaults'),
-    [...models, ...disabledPresets],
+    [...models, ...disabledPresets, ...localModels],
   )
 
   return NextResponse.json({
@@ -1232,6 +1235,7 @@ export const GET = apiHandler(async () => {
     defaultModels,
     capabilityDefaults,
     pricingDisplay,
+    localCatalog,
   })
 })
 
@@ -1299,6 +1303,13 @@ export const PUT = apiHandler(async (request: NextRequest) => {
   }
 
   if (normalizedDefaults !== undefined) {
+    const { requireLocalModel } = await import('@/lib/local-production/model-catalog')
+    for (const [field, value] of Object.entries(normalizedDefaults)) {
+      if (value?.startsWith('local::')) {
+        const type = field === 'analysisModel' ? 'llm' : field === 'videoModel' ? 'video' : field === 'lipSyncModel' ? 'lipsync' : 'image'
+        await requireLocalModel(value, type)
+      }
+    }
     if (billingMode !== 'OFF') {
       validateDefaultModelPricing(normalizedDefaults)
     }
@@ -1326,7 +1337,8 @@ export const PUT = apiHandler(async (request: NextRequest) => {
   }
 
   if (normalizedCapabilityDefaults !== undefined) {
-    const modelSource = normalizedModels ?? existingModels
+    const { LOCAL_MODELS } = await import('@/lib/local-production/model-definitions')
+    const modelSource = [...(normalizedModels ?? existingModels), ...LOCAL_MODELS.map((model) => ({ ...model, price: 0, capabilities: findBuiltinCapabilities(model.type, model.provider, model.modelId) }))]
     const cleanedCapabilityDefaults = sanitizeCapabilitySelectionsAgainstModels(
       normalizedCapabilityDefaults,
       modelSource,

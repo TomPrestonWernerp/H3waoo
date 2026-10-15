@@ -145,16 +145,34 @@ def activate_route(body: StageRequest):
     return {"stage": ACTIVE}
 
 
+@app.get('/models')
+def models():
+    installed = []
+    if (MODELS / 'llm/Qwen3-8B-Q4_K_M.gguf').is_file() and (ROOT / 'runtime/llama/llama-server.exe').is_file():
+        installed.append('qwen3-8b-q4')
+    tts = MODELS / 'tts/Qwen3-TTS-12Hz-0.6B-CustomVoice'
+    if all((tts / name).is_file() for name in ['config.json', 'model.safetensors', 'speech_tokenizer/config.json', 'speech_tokenizer/model.safetensors']):
+        installed.append('qwen3-tts-0.6b')
+    return {'models': installed}
+
+
 class ChatRequest(BaseModel):
     messages: list[dict[str, str]]
+    json_output: bool = True
+    temperature: float = Field(default=0.4, ge=0, le=2)
 
 
 @app.post("/chat")
 def chat(body: ChatRequest):
     with LOCK:
         start_llama()
-        result = request_json("http://127.0.0.1:8081/v1/chat/completions", {"model": "local", "messages": body.messages, "temperature": 0.4, "max_tokens": 8192, "response_format": {"type": "json_object"}, "chat_template_kwargs": {"enable_thinking": False}}, timeout=900)
-        return {"content": result["choices"][0]["message"]["content"]}
+        params = {"model": "local", "messages": body.messages, "temperature": body.temperature, "max_tokens": 8192, "chat_template_kwargs": {"enable_thinking": False}}
+        if body.json_output:
+            params['response_format'] = {'type': 'json_object'}
+        result = request_json("http://127.0.0.1:8081/v1/chat/completions", params, timeout=900)
+        if result['choices'][0]['finish_reason'] == 'length':
+            raise ValueError('Local text output reached the token limit; shorten the input or split the episode.')
+        return {"content": result["choices"][0]["message"]["content"], 'completion': result}
 
 
 class VoiceRequest(BaseModel):

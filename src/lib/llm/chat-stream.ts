@@ -32,6 +32,7 @@ import {
 import { getCompletionParts } from './completion-parts'
 import { withStreamChunkTimeout } from './stream-timeout'
 import { shouldUseOpenAIReasoningProviderOptions } from './reasoning-capability'
+import { localChatCompletion } from './local-completion'
 
 type GoogleModelClient = {
   generateContentStream?: (params: unknown) => Promise<unknown>
@@ -73,6 +74,20 @@ export async function chatCompletionStream(
   const resolvedModelId = selection.modelId
   const provider = selection.provider
   const providerKey = getProviderKey(provider).toLowerCase()
+  if (providerKey === 'local') {
+    try {
+      // Native runtime returns one completed response; publish it as one actual chunk.
+      const completion = await localChatCompletion(selection.modelKey, messages, options.temperature ?? 0.4)
+      const text = completion.choices[0].message.content || ''
+      emitStreamChunk(callbacks, streamStep, { kind: 'text', delta: text, seq: 1, lane: 'main' })
+      callbacks?.onComplete?.(text, streamStep)
+      emitStreamStage(callbacks, streamStep, 'completed', providerKey)
+      return completion
+    } catch (error) {
+      callbacks?.onError?.(error instanceof Error ? error : new Error(String(error)), streamStep)
+      throw error
+    }
+  }
   const temperature = options.temperature ?? 0.7
   const reasoning = options.reasoning ?? true
   const reasoningEffort = options.reasoningEffort || 'high'

@@ -16,6 +16,7 @@ import {
     type PricingDisplayMap,
 } from './types'
 import type { CapabilitySelections, CapabilityValue } from '@/lib/model-config-contract'
+import { LOCAL_DEFAULTS, type LocalModelCatalog } from '@/lib/local-production/model-definitions'
 
 interface DefaultModels {
     analysisModel?: string
@@ -28,6 +29,9 @@ interface DefaultModels {
 }
 
 interface UseProvidersReturn {
+    localCatalog: LocalModelCatalog | null
+    refreshLocalModels: () => Promise<void>
+    applyLocalDefaults: () => Promise<void>
     providers: Provider[]
     models: CustomModel[]
     defaultModels: DefaultModels
@@ -162,6 +166,7 @@ export function useProviders(): UseProvidersReturn {
         }),
     )
     const [defaultModels, setDefaultModels] = useState<DefaultModels>({})
+    const [localCatalog, setLocalCatalog] = useState<LocalModelCatalog | null>(null)
     const [capabilityDefaults, setCapabilityDefaults] = useState<CapabilitySelections>({})
     const [loading, setLoading] = useState(true)
     const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
@@ -194,6 +199,7 @@ export function useProviders(): UseProvidersReturn {
             }
 
             const data = await res.json()
+            setLocalCatalog(data.localCatalog || null)
             const pricingDisplay = parsePricingDisplayMap((data as { pricingDisplay?: unknown }).pricingDisplay)
 
             // 合并预设和已保存的提供商
@@ -328,6 +334,34 @@ export function useProviders(): UseProvidersReturn {
             setSaveStatus('error')
         }
     }, []) // 无依赖，所有值均从 ref 读取
+
+    const refreshLocalModels = useCallback(async () => {
+        const response = await fetch('/api/user/api-config', { cache: 'no-store' })
+        if (!response.ok) throw new Error(`本地模型扫描失败：HTTP ${response.status}`)
+        const data = await response.json() as { localCatalog: LocalModelCatalog }
+        setLocalCatalog(data.localCatalog)
+    }, [])
+
+    const applyLocalDefaults = useCallback(async () => {
+        const required = Object.values(LOCAL_DEFAULTS).filter(Boolean)
+        if (!localCatalog || required.some((key) => !localCatalog.models.some((model) => model.modelKey === key && model.ready))) {
+            throw new Error('本地文字、图像或视频模型未就绪，请检查上方连接状态和缺失文件。')
+        }
+        const next = { ...latestDefaultModelsRef.current, ...LOCAL_DEFAULTS }
+        const capabilities: CapabilitySelections = { ...latestCapabilityDefaultsRef.current,
+            'local::flux2-klein-4b': { resolution: 'local-quality' },
+            'local::h3-ref2va-int8': { resolution: 'local-quality', duration: 5, fps: 24, generationMode: 'normal', generateAudio: true },
+        }
+        // Save defaults only: discovering local weights must not rewrite cloud keys or model switches.
+        setSaveStatus('saving')
+        const response = await fetch('/api/user/api-config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ defaultModels: next, capabilityDefaults: capabilities }) })
+        if (!response.ok) { setSaveStatus('error'); throw new Error(`本地配置保存失败：HTTP ${response.status}`) }
+        latestDefaultModelsRef.current = next
+        latestCapabilityDefaultsRef.current = capabilities
+        setDefaultModels(next)
+        setCapabilityDefaults(capabilities)
+        setSaveStatus('saved')
+    }, [localCatalog])
 
     // 默认模型操作：选中即立刻显示已保存（与项目设置一致）
     // capabilityFieldsToDefault：切换模型时自动将第一个 option 写入 capabilityDefaults（只填未配置字段）
@@ -581,6 +615,9 @@ export function useProviders(): UseProvidersReturn {
     }, [models])
 
     return {
+        localCatalog,
+        refreshLocalModels,
+        applyLocalDefaults,
         providers,
         models,
         defaultModels,

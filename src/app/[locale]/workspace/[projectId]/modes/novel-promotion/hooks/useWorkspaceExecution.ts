@@ -121,6 +121,8 @@ export function useWorkspaceExecution({
       const friendlyMessage = rawMessage.startsWith('task stream timeout')
         ? t('execution.taskStreamTimeout')
         : rawMessage
+      setIsTransitioning(false)
+      setTransitionProgress({ message: '', step: '' })
       alert(`${t('execution.prepareFailed')}: ${friendlyMessage}`)
     } finally {
       setIsTransitioning(false)

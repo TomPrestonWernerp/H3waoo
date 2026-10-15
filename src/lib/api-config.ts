@@ -242,6 +242,11 @@ export async function resolveModelSelection(
   mediaType: ModelMediaType,
 ): Promise<ModelSelection> {
   const parsed = assertModelKey(model, `${mediaType} model`)
+  if (parsed.provider === 'local') {
+    const { requireLocalModel } = await import('./local-production/model-catalog')
+    const local = await requireLocalModel(parsed.modelKey, mediaType)
+    return { provider: local.provider, modelId: local.modelId, modelKey: local.modelKey, mediaType }
+  }
   const models = await getModelsByType(userId, mediaType)
 
   const exact = findModelByKey(models, parsed.modelKey)

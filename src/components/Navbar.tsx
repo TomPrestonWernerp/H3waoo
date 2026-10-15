@@ -15,7 +15,7 @@ export default function Navbar() {
   return (
     <nav className="glass-nav sticky top-0 z-50">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between items-center h-16">
+        <div className="flex min-h-16 flex-wrap items-center justify-between gap-2 py-2 sm:h-16 sm:flex-nowrap sm:py-0">
           <div className="flex items-center gap-2">
             <Link href={session ? "/workspace" : "/"} className="group">
               <Image
@@ -26,11 +26,11 @@ export default function Navbar() {
                 className="object-contain transition-transform group-hover:scale-110"
               />
             </Link>
-            <span className="glass-chip glass-chip-info px-2.5 py-1 text-[11px]">
+            <span className="glass-chip glass-chip-info whitespace-nowrap px-2.5 py-1 text-[11px]">
               {tc('betaVersion')}
             </span>
           </div>
-          <div className="flex items-center space-x-6">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-0 sm:space-x-6 [&>a]:whitespace-nowrap">
             {session ? (
               <>
                 <Link

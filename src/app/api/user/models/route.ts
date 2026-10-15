@@ -221,6 +221,14 @@ export const GET = apiHandler(async () => {
     grouped[modelType].push(option)
   }
 
+  const { discoverLocalModels } = await import('@/lib/local-production/model-catalog')
+  const catalog = await discoverLocalModels()
+  for (const model of catalog.models.filter((item) => item.ready)) {
+    // This page's audio selector is a reference-voice cloning flow. Native preset TTS
+    // is configured in LocalStudio, which exposes its supported voices explicitly.
+    if (model.type === 'audio') continue
+    grouped[model.type].push({ value: model.modelKey, label: model.name, provider: model.provider, providerName: model.providerName, capabilities: findBuiltinCapabilities(model.type, model.provider, model.modelId) })
+  }
   return NextResponse.json({
     llm: dedupeByModelKey(grouped.llm),
     image: dedupeByModelKey(grouped.image),

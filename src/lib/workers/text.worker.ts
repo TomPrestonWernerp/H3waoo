@@ -1,4 +1,5 @@
 import { Worker, type Job } from 'bullmq'
+import { waitForLocalTextGpu } from './handlers/local-gpu-wait'
 import { prisma } from '@/lib/prisma'
 import { queueConnection } from '@/lib/redis'
 import { executeAiTextStep } from '@/lib/ai-runtime'
@@ -609,6 +610,7 @@ async function handleInsertPanelTask(job: Job<TaskJobData>) {
 
 async function processTextTask(job: Job<TaskJobData>) {
   await reportTaskProgress(job, 5, { stage: 'received' })
+  await waitForLocalTextGpu(job)
 
   switch (job.data.type) {
     case TASK_TYPE.LOCAL_PRODUCTION:

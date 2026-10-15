@@ -305,11 +305,11 @@ export default function ProfilePage() {
     <div className="glass-page min-h-screen">
       <Navbar />
 
-      <main className="max-w-7xl mx-auto px-6 py-8">
-        <div className="flex gap-6 h-[calc(100vh-140px)]">
+      <main className="max-w-7xl mx-auto px-4 py-4 sm:px-6 sm:py-8">
+        <div className="flex flex-col gap-4 lg:h-[calc(100vh-140px)] lg:flex-row lg:gap-6">
 
           {/* 左侧侧边栏 */}
-          <div className="w-64 flex-shrink-0">
+          <div className="w-full lg:w-64 lg:flex-shrink-0">
             <div className="glass-surface-elevated h-full flex flex-col p-5">
 
               {/* 用户信息 */}
@@ -374,7 +374,7 @@ export default function ProfilePage() {
 
           {/* 右侧内容区 */}
           <div className="flex-1 min-w-0">
-            <div className="glass-surface-elevated h-full flex flex-col">
+            <div className="glass-surface-elevated flex min-h-[700px] flex-col lg:h-full lg:min-h-0">
 
               {activeSection === 'apiConfig' ? (
                 <ApiConfigTab />

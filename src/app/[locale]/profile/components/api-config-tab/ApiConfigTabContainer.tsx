@@ -16,6 +16,7 @@ import { ApiConfigProviderList } from './ApiConfigProviderList'
 import { useApiConfigFilters } from './hooks/useApiConfigFilters'
 import { ModelCapabilityDropdown } from '@/components/ui/config-modals/ModelCapabilityDropdown'
 import { AppIcon } from '@/components/ui/icons'
+import { LocalModelsPanel } from './LocalModelsPanel'
 
 type CustomProviderType = 'gemini-compatible' | 'openai-compatible'
 type DefaultModelField =
@@ -94,6 +95,9 @@ function toCapabilityFieldLabel(field: string): string {
 export function ApiConfigTabContainer() {
   const locale = useLocale()
   const {
+    localCatalog,
+    refreshLocalModels,
+    applyLocalDefaults,
     providers,
     models,
     defaultModels,
@@ -221,6 +225,7 @@ export function ApiConfigTabContainer() {
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-4xl space-y-6 p-6">
+          {localCatalog?.enabled && <LocalModelsPanel catalog={localCatalog} refresh={refreshLocalModels} apply={applyLocalDefaults} />}
           <div className="glass-surface rounded-2xl p-3.5">
             <div className="mb-1 flex items-center gap-2 px-1">
               <span className="glass-surface-soft inline-flex h-6 w-6 items-center justify-center rounded-lg text-[var(--glass-text-secondary)]">
@@ -233,7 +238,7 @@ export function ApiConfigTabContainer() {
             </p>
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
               {defaultModelCards.map((card) => {
-                const options = getEnabledModelsByType(card.modelType)
+                const options = [...(localCatalog?.models || []).filter((model) => model.type === card.modelType && model.ready).map((model) => ({ ...model, enabled: true, price: 0 })), ...getEnabledModelsByType(card.modelType)]
                 const currentKey = defaultModels[card.field]
                 const parsed = parseModelKey(currentKey)
                 const normalizedKey = parsed ? encodeModelKey(parsed.provider, parsed.modelId) : ''
@@ -266,6 +271,7 @@ export function ApiConfigTabContainer() {
                         {card.title}
                       </span>
                     </div>
+                    {card.modelType === 'lipsync' && localCatalog?.enabled && <p className="mb-2 text-xs text-[var(--glass-text-secondary)]">本机未部署；下列选项属于云端服务。</p>}
                     {card.modelType === 'video' || card.modelType === 'image' || card.modelType === 'llm' ? (
                       /* Unified model capability dropdown */
                       <ModelCapabilityDropdown

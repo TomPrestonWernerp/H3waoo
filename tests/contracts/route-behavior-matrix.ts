@@ -42,6 +42,7 @@ export const ROUTE_BEHAVIOR_MATRIX: ReadonlyArray<RouteBehaviorMatrixEntry> = RO
   contractGroup: entry.contractGroup,
   caseId: `ROUTE:${entry.routeFile.replace(/^src\/app\/api\//, '').replace(/\/route\.ts$/, '')}`,
   tests: [
+    ...(['/user/models/', '/user/api-config/'].some((route) => entry.routeFile.includes(route)) ? ['tests/integration/api/contract/local-models.test.ts'] : []),
     ...(entry.routeFile.includes('/editor/ai/') || entry.routeFile.includes('/editor/media/') ? ['tests/integration/api/contract/ai-editor-routes.test.ts', 'tests/integration/chain/ai-editor.chain.test.ts'] : []),
     entry.routeFile.includes('/local-production/') || entry.routeFile.includes('/editor/render/') ? 'tests/integration/api/contract/local-production-routes.test.ts' : CONTRACT_TEST_BY_GROUP[entry.contractGroup],
     entry.routeFile.includes('/local-production/') || entry.routeFile.includes('/editor/render/') ? 'tests/integration/chain/local-production.chain.test.ts' : resolveChainTest(entry.routeFile),

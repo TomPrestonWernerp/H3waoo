@@ -588,9 +588,25 @@ export async function listRunEventsAfterSeq(params: {
     select: {
       id: true,
       userId: true,
+      projectId: true,
+      taskId: true,
+      status: true,
     },
   })
   if (!run || run.userId !== params.userId) return []
+  // Submission failures used to leave queued graph runs with no terminal event.
+  // Reconcile only against an already failed task, preserving its actual error.
+  if (run.taskId && [RUN_STATUS.QUEUED, RUN_STATUS.RUNNING, RUN_STATUS.CANCELING].includes(run.status as 'queued' | 'running' | 'canceling')) {
+    const task = await prisma.task.findUnique({ where: { id: run.taskId }, select: { status: true, errorCode: true, errorMessage: true } })
+    if (task?.status === 'failed') {
+      await runtimeClient.$transaction(async (tx) => {
+        const changed = await tx.graphRun.updateMany({ where: { id: run.id, status: { in: [RUN_STATUS.QUEUED, RUN_STATUS.RUNNING, RUN_STATUS.CANCELING] } }, data: { status: RUN_STATUS.FAILED, errorCode: task.errorCode, errorMessage: task.errorMessage, finishedAt: new Date() } })
+        if (!changed.count) return
+        const updated = await tx.graphRun.update({ where: { id: run.id }, data: { lastSeq: { increment: 1 } }, select: { lastSeq: true } })
+        await tx.graphEvent.create({ data: { runId: run.id, projectId: run.projectId, userId: run.userId, seq: updated.lastSeq, eventType: RUN_EVENT_TYPE.RUN_ERROR, payload: { message: task.errorMessage, errorCode: task.errorCode, source: 'task-terminal-reconciliation' } } })
+      })
+    }
+  }
   const safeAfterSeq = Number.isFinite(params.afterSeq || 0) ? Math.max(0, Math.floor(params.afterSeq || 0)) : 0
   const safeLimit = Number.isFinite(params.limit || 200)
     ? Math.min(Math.max(Math.floor(params.limit || 200), 1), 2000)

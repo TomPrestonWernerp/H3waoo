@@ -3,6 +3,9 @@ import { requireProjectAuth, isErrorResponse } from '@/lib/api-auth'
 import { apiHandler, ApiError } from '@/lib/api-errors'
 import { TASK_TYPE } from '@/lib/task/types'
 import { maybeSubmitLLMTask } from '@/lib/llm-observe/route-task'
+import { localDeploymentEnabled } from '@/lib/local-production/model-definitions'
+import { getProjectModelConfig } from '@/lib/config-service'
+import { resolveModelSelection } from '@/lib/api-config'
 
 export const runtime = 'nodejs'
 
@@ -30,6 +33,13 @@ export const POST = apiHandler(async (
 
   if (project.mode !== 'novel-promotion') {
     throw new ApiError('INVALID_PARAMS')
+  }
+  if (localDeploymentEnabled()) {
+    const config = await getProjectModelConfig(projectId, session.user.id)
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : config.analysisModel
+    if (!model) throw new ApiError('INVALID_PARAMS', { message: '尚未配置文字模型。请到设置中心点击「使用本地模型作为默认配置」，或在项目配置中选择本地 Qwen3。' })
+    await resolveModelSelection(session.user.id, model, 'llm')
+    body.model = model
   }
 
   const asyncTaskResponse = await maybeSubmitLLMTask({

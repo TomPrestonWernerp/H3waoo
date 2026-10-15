@@ -17,7 +17,8 @@ export type {
 } from './types'
 
 const TERMINAL_CLEANUP_MS = 15_000
-const TASK_STREAM_TIMEOUT_MS = 1000 * 60 * 30
+// Local jobs may wait up to two hours for a user's ComfyUI task before inference.
+const TASK_STREAM_TIMEOUT_MS = 1000 * 60 * 60 * 3
 const PROBE_COOLDOWN_MS = 60_000
 const probedScopes = new Map<string, number>()
 
@@ -161,6 +162,9 @@ export function useRunStreamState<TParams>(options: UseRunStreamStateOptions<TPa
       validateParams?.(params)
 
       abortRef.current?.abort()
+      // A new submission must not retain the previous run's running state after an HTTP rejection.
+      setRunState(null)
+      clearRunSnapshot(storageKey)
       setIsRecoveredRunning(false)
       setIsLiveRunning(true)
       const controller = new AbortController()
@@ -190,6 +194,7 @@ export function useRunStreamState<TParams>(options: UseRunStreamStateOptions<TPa
       endpoint,
       projectId,
       validateParams,
+      storageKey,
     ],
   )
 

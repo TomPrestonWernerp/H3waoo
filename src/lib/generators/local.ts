@@ -1,0 +1,110 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { getSignedUrl, uploadToCOS } from '@/lib/cos'
+import { getLogContext } from '@/lib/logging/context'
+import { normalizeToBase64ForGeneration } from '@/lib/media/outbound-image'
+import { isTaskActive } from '@/lib/task/service'
+import { TaskTerminatedError } from '@/lib/task/errors'
+import { localConfig, safePart } from '@/lib/local-production/config'
+import { runComfy, stageReference, loadH3Graph } from '@/lib/local-production/comfy'
+import { withLocalGpu } from '@/lib/local-production/gpu-lock'
+import { runtimeRequest, withRuntimeRelease } from '@/lib/local-production/runtime'
+import { imageGraph, h3Graph } from '@/lib/local-production/workflows'
+import type { ComfyExecution, ComfyGraph, LocalContext, LocalShot } from '@/lib/local-production/types'
+import type { ImageGenerator, VideoGenerator, GenerateOptions, ImageGenerateParams, VideoGenerateParams } from './base'
+
+function dimensions(graph: ComfyGraph, width: number, height: number): ComfyGraph {
+  for (const node of Object.values(graph)) {
+    if (typeof node.inputs.width === 'number') node.inputs.width = width
+    if (typeof node.inputs.height === 'number') node.inputs.height = height
+  }
+  return graph
+}
+function size(options: GenerateOptions = {}): [number, number] {
+  if (options.resolution && options.resolution !== 'local-quality') throw new Error('本地工作流仅支持 local-quality 质量档')
+  const ratios: Record<string, [number, number]> = { '16:9': [960, 544], '9:16': [544, 960], '1:1': [704, 704], '4:3': [832, 624], '3:4': [624, 832] }
+  const result = ratios[options.aspectRatio || '16:9']
+  if (!result) throw new Error(`本地工作流不支持画面比例 ${options.aspectRatio}`)
+  return result
+}
+async function stageImage(source: string, directory: string, index: number): Promise<string> {
+  if (!source.startsWith('data:')) {
+    const url = new URL(source, 'http://127.0.0.1')
+    if (!['127.0.0.1', 'localhost', 'host.docker.internal'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol)) throw new Error('本地工作流参考图请先上传到本机资产库')
+  }
+  const data = await normalizeToBase64ForGeneration(source)
+  const parsed = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(data)
+  if (!parsed) throw new Error('参考图必须是 PNG、JPEG 或 WebP')
+  const bytes = Buffer.from(parsed[2], 'base64')
+  if (bytes.length > 50 * 1024 * 1024 || bytes.length === 0) throw new Error('参考图片超过 50 MB 或为空')
+  const file = path.join(directory, `reference-${index}.${parsed[1] === 'jpeg' ? 'jpg' : parsed[1]}`)
+  await writeFile(file, bytes)
+  return stageReference(file)
+}
+
+async function localInvocation<T>(kind: 'image' | 'video' | 'audio', input: unknown, action: (directory: string, context: LocalContext) => Promise<T>): Promise<T> {
+  if (process.env.STORAGE_TYPE !== 'local') throw new Error('本地模型必须使用本地存储 STORAGE_TYPE=local')
+  const log = getLogContext()
+  const id = log.taskId || randomUUID()
+  const hash = createHash('sha256').update(JSON.stringify(input)).digest('hex').slice(0, 20)
+  const directory = path.join(localConfig().root, 'model-invocations', safePart(id), `${kind}-${hash}`)
+  const signal = AbortSignal.timeout(55 * 60 * 1000)
+  const context: LocalContext = { taskId: id, projectId: log.projectId || 'direct', episodeId: 'direct', quality: 'quality', signal,
+    checkpoint: async () => { signal.throwIfAborted(); if (log.taskId && !await isTaskActive(log.taskId)) throw new TaskTerminatedError(log.taskId) },
+    progress: async () => {},
+  }
+  return withLocalGpu(signal, context.checkpoint, async () => {
+    await mkdir(directory, { recursive: true })
+    return withRuntimeRelease(() => action(directory, context))
+  })
+}
+
+async function generatedFile(directory: string, context: LocalContext, kind: 'image' | 'video', graph: () => Promise<ComfyGraph>): Promise<string> {
+  const destination = path.join(directory, `output.${kind === 'image' ? 'png' : 'mp4'}`)
+  const stateFile = path.join(directory, 'execution.json')
+  let execution: ComfyExecution | undefined
+  try { execution = JSON.parse(await readFile(stateFile, 'utf8')) as ComfyExecution } catch (error) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
+  }
+  // A restarted worker resumes the stored prompt before any stage switch can unload models.
+  if (!execution) await runtimeRequest('/activate', { stage: kind }, context.signal)
+  await runComfy({ graph: execution ? {} : await graph(), execution, outputNode: kind === 'image' ? '13' : '92', kind, destination, context,
+    saveExecution: (value) => writeFile(stateFile, JSON.stringify(value), { flag: 'wx' }),
+  })
+  return destination
+}
+
+export class LocalImageGenerator implements ImageGenerator {
+  async generate(params: ImageGenerateParams) {
+    const [width, height] = size(params.options)
+    if ((params.referenceImages?.length || 0) > 4) throw new Error('本地参考图最多 4 张')
+    return localInvocation('image', params, async (directory, context) => {
+      const output = await generatedFile(directory, context, 'image', async () => {
+        const refs = await Promise.all((params.referenceImages || []).map((source, index) => stageImage(source, directory, index)))
+        return dimensions(imageGraph(params.prompt, refs, Number.parseInt(createHash('sha256').update(directory).digest('hex').slice(0, 8), 16), 'quality'), width, height)
+      })
+      return { success: true, imageBase64: (await readFile(output)).toString('base64') }
+    })
+  }
+}
+
+export class LocalVideoGenerator implements VideoGenerator {
+  async generate(params: VideoGenerateParams) {
+    const [width, height] = size(params.options)
+    const duration = params.options?.duration ?? 5
+    if (!Number.isInteger(duration) || duration < 2 || duration > 10) throw new Error('本地 H3 单镜头时长须为 2–10 秒整数')
+    if (params.options?.fps && params.options.fps !== 24) throw new Error('本地 H3 工作流使用 24 fps')
+    if (params.options?.lastFrameImageUrl) throw new Error('本地 H3 工作流暂未适配首尾帧；请使用普通参考图模式')
+    if (params.options?.generateAudio === false) throw new Error('本地 Ref2VA 工作流输出原生音频；可在 AI 剪辑中静音原声')
+    return localInvocation('video', params, async (directory, context) => {
+      const output = await generatedFile(directory, context, 'video', async () => {
+        const image = await stageImage(params.imageUrl, directory, 0)
+        const shot: LocalShot = { id: 'shot', description: params.prompt || '', videoPrompt: params.prompt || '', imagePrompt: '', narration: '', characterIds: [], locationId: '', speakerId: '', duration }
+        return dimensions(h3Graph(await loadH3Graph(), shot, [image], undefined, duration, 'quality', Number.parseInt(createHash('sha256').update(directory).digest('hex').slice(0, 8), 16)), width, height)
+      })
+      const key = await uploadToCOS(await readFile(output), `video/local-model/${path.basename(path.dirname(directory))}/${path.basename(directory)}.mp4`)
+      return { success: true, videoUrl: `http://127.0.0.1:${process.env.PORT || '3000'}${getSignedUrl(key)}` }
+    })
+  }
+}
