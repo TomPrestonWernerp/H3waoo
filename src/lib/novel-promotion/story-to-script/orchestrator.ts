@@ -1,7 +1,8 @@
 import { buildCharactersIntroduction } from '@/lib/constants'
 import { normalizeAnyError } from '@/lib/errors/normalize'
 import { createScopedLogger } from '@/lib/logging/core'
-import { createClipContentMatcher, type ClipMatchLevel } from './clip-matching'
+import type { ClipMatchLevel } from './clip-matching'
+import { segmentClipSource, renderClipSource, resolveClipSegments, ClipSegmentationError, buildClipSegmentationRetryPrompt } from './clip-segmentation'
 
 export type StoryToScriptStepMeta = {
   stepId: string
@@ -326,12 +327,7 @@ function extractAnalyzedLocations(obj: Record<string, unknown>): Record<string, 
 const MAX_STEP_ATTEMPTS = 3
 const MAX_SPLIT_BOUNDARY_ATTEMPTS = 2
 const MAX_RETRY_DELAY_MS = 10_000
-const CLIP_BOUNDARY_SUFFIX = `
 
-[Boundary Constraints]
-1. The "start" and "end" anchors must come from the original text and be locatable.
-2. Allow punctuation/whitespace differences, but do not rewrite key entities or events.
-3. If anchors cannot be located reliably, return [] directly.`
 
 function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -507,13 +503,15 @@ export async function runStoryToScriptOrchestrator(
     locationsLibName,
   })
 
+  const sourceSegments = segmentClipSource(content)
   const splitPromptBase = applyTemplate(promptTemplates.clipPromptTemplate, {
-    input: content,
+    input: renderClipSource(sourceSegments),
     locations_lib_name: locationsLibName || '无',
     characters_lib_name: charactersLibName || '无',
     characters_introduction: charactersIntroduction || '暂无角色介绍',
   })
-  const splitPrompt = `${splitPromptBase}${CLIP_BOUNDARY_SUFFIX}`
+  const splitPrompt = splitPromptBase
+  let currentSplitPrompt = splitPrompt
 
   let splitStep: StoryToScriptStepOutput | null = null
   let clipList: StoryToScriptClipCandidate[] = []
@@ -531,75 +529,33 @@ export async function runStoryToScriptOrchestrator(
     const { output, parsed: rawClipList } = await runStepWithRetry(
       runStep,
       splitMeta,
-      splitPrompt,
+      currentSplitPrompt,
       'split_clips',
       2600,
       parseClipArray,
     )
-    if (rawClipList.length === 0) {
-      lastBoundaryError = new Error('split_clips returned empty clips')
-      onLog?.('片段切分结果为空', {
-        attempt,
-        maxAttempts: MAX_SPLIT_BOUNDARY_ATTEMPTS,
-      })
-      continue
-    }
-
-    const matcher = createClipContentMatcher(content)
-    const nextClipList: StoryToScriptClipCandidate[] = []
-    let searchFrom = 0
-    let failedAt: { clipId: string; startText: string; endText: string } | null = null
-
-    for (let index = 0; index < rawClipList.length; index += 1) {
-      const item = rawClipList[index]
-      const startText = asString(item.start)
-      const endText = asString(item.end)
-      const clipId = `clip_${index + 1}`
-      const match = matcher.matchBoundary(startText, endText, searchFrom)
-      if (!match) {
-        failedAt = { clipId, startText, endText }
-        break
-      }
-
-      nextClipList.push({
-        id: clipId,
-        startText,
-        endText,
-        summary: asString(item.summary),
-        location: asString(item.location) || null,
-        characters: toStringArray(item.characters),
-        content: content.slice(match.startIndex, match.endIndex),
-        matchLevel: match.level,
-        matchConfidence: match.confidence,
-      })
-      searchFrom = match.endIndex
-    }
-
-    if (!failedAt) {
+    try {
+      const resolved = resolveClipSegments(content, sourceSegments, rawClipList)
+      clipList = resolved.map((clip, index) => ({
+        id: `clip_${index + 1}`,
+        startText: clip.startText,
+        endText: clip.endText,
+        summary: asString(clip.candidate.summary),
+        location: asString(clip.candidate.location) || null,
+        characters: toStringArray(clip.candidate.characters),
+        content: clip.content,
+        matchLevel: 'L1',
+        matchConfidence: 1,
+      }))
       splitStep = output
-      clipList = nextClipList
-      const levelCount: Record<ClipMatchLevel, number> = { L1: 0, L2: 0, L3: 0 }
-      for (const clip of nextClipList) {
-        levelCount[clip.matchLevel] += 1
-      }
-      onLog?.('片段边界匹配成功', {
-        attempt,
-        clipCount: nextClipList.length,
-        levelCount,
-      })
+      onLog?.('片段切分校验成功', { attempt, clipCount: clipList.length, sourceSegmentCount: sourceSegments.length })
       break
+    } catch (error) {
+      if (!(error instanceof ClipSegmentationError)) throw error
+      lastBoundaryError = error
+      currentSplitPrompt = buildClipSegmentationRetryPrompt(splitPrompt, error)
+      onLog?.('片段切分校验失败', { attempt, maxAttempts: MAX_SPLIT_BOUNDARY_ATTEMPTS, ...error.feedback })
     }
-
-    lastBoundaryError = new Error(
-      `split_clips boundary matching failed at ${failedAt.clipId}: start="${failedAt.startText}" end="${failedAt.endText}"`,
-    )
-    onLog?.('片段边界匹配失败', {
-      attempt,
-      maxAttempts: MAX_SPLIT_BOUNDARY_ATTEMPTS,
-      failedClip: failedAt.clipId,
-      startText: failedAt.startText,
-      endText: failedAt.endText,
-    })
   }
 
   if (!splitStep) {

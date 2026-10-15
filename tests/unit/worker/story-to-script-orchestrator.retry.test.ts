@@ -23,8 +23,7 @@ describe('story-to-script orchestrator retry', () => {
         return {
           text: JSON.stringify([
             {
-              start: '甲在门口',
-              end: '乙回答',
+              end_segment: 1,
               summary: '片段摘要',
               location: '地点A',
               characters: ['甲'],

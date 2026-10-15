@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { executeAiTextStep } from '@/lib/ai-runtime'
 import { withInternalLLMStreamCallbacks } from '@/lib/llm-observe/internal-stream-context'
 import { buildCharactersIntroduction } from '@/lib/constants'
-import { createClipContentMatcher } from '@/lib/novel-promotion/story-to-script/clip-matching'
+import { segmentClipSource, renderClipSource, resolveClipSegments, ClipSegmentationError, buildClipSegmentationRetryPrompt } from '@/lib/novel-promotion/story-to-script/clip-segmentation'
 import { reportTaskProgress } from '@/lib/workers/shared'
 import { assertTaskActive } from '@/lib/workers/utils'
 import { createWorkerLLMStreamCallbacks, createWorkerLLMStreamContext } from './llm-stream'
@@ -41,12 +41,7 @@ function readText(value: unknown): string {
 }
 
 const MAX_SPLIT_BOUNDARY_ATTEMPTS = 2
-const CLIP_BOUNDARY_SUFFIX = `
 
-[Boundary Constraints]
-1. The "start" and "end" anchors must come from the original text and be locatable.
-2. Allow punctuation/whitespace differences, but do not rewrite key entities or events.
-3. If anchors cannot be located reliably, return [] directly.`
 
 export async function handleClipsBuildTask(job: Job<TaskJobData>) {
   const payload = (job.data.payload || {}) as Record<string, unknown>
@@ -111,17 +106,19 @@ export async function handleClipsBuildTask(job: Job<TaskJobData>) {
     ? novelData.characters.map((item) => item.name).join('、')
     : '无'
   const charactersIntroduction = buildCharactersIntroduction(novelData.characters)
+  const sourceSegments = segmentClipSource(contentToProcess)
   const promptTemplateBase = buildPrompt({
     promptId: PROMPT_IDS.NP_AGENT_CLIP,
     locale: job.data.locale,
     variables: {
-      input: contentToProcess,
+      input: renderClipSource(sourceSegments),
       locations_lib_name: locationsLibName,
       characters_lib_name: charactersLibName,
       characters_introduction: charactersIntroduction,
     },
   })
-  const promptTemplate = `${promptTemplateBase}${CLIP_BOUNDARY_SUFFIX}`
+  const promptTemplate = promptTemplateBase
+  let currentPrompt = promptTemplate
 
   await reportTaskProgress(job, 20, {
     stage: 'clips_build_prepare',
@@ -150,7 +147,7 @@ export async function handleClipsBuildTask(job: Job<TaskJobData>) {
           await executeAiTextStep({
             userId: job.data.userId,
             model: analysisModel,
-            messages: [{ role: 'user', content: promptTemplate }],
+            messages: [{ role: 'user', content: currentPrompt }],
             projectId,
             action: 'split_clips',
             meta: {
@@ -170,43 +167,22 @@ export async function handleClipsBuildTask(job: Job<TaskJobData>) {
       }
 
       const parsed = parseClipArrayResponse(responseText)
-      if (parsed.length === 0) {
-        lastBoundaryError = new Error('Invalid clips data structure')
-        continue
-      }
-
-      const matcher = createClipContentMatcher(contentToProcess)
-      const currentResolved: typeof resolvedClips = []
-      let searchFrom = 0
-      let failedAt: { index: number; startText: string; endText: string } | null = null
-      for (let i = 0; i < parsed.length; i += 1) {
-        const clipData = parsed[i]
-        const startText = readText(clipData.start)
-        const endText = readText(clipData.end)
-        const match = matcher.matchBoundary(startText, endText, searchFrom)
-        if (!match) {
-          failedAt = { index: i + 1, startText, endText }
-          break
-        }
-        currentResolved.push({
-          startText,
-          endText,
-          summary: readText(clipData.summary),
-          location: readText(clipData.location) || null,
-          characters: clipData.characters,
-          content: contentToProcess.slice(match.startIndex, match.endIndex),
-        })
-        searchFrom = match.endIndex
-      }
-
-      if (!failedAt) {
-        resolvedClips.push(...currentResolved)
+      try {
+        const resolved = resolveClipSegments(contentToProcess, sourceSegments, parsed)
+        resolvedClips.push(...resolved.map((clip) => ({
+          startText: clip.startText,
+          endText: clip.endText,
+          summary: readText(clip.candidate.summary),
+          location: readText(clip.candidate.location) || null,
+          characters: clip.candidate.characters,
+          content: clip.content,
+        })))
         break
+      } catch (error) {
+        if (!(error instanceof ClipSegmentationError)) throw error
+        lastBoundaryError = error
+        currentPrompt = buildClipSegmentationRetryPrompt(promptTemplate, error)
       }
-
-      lastBoundaryError = new Error(
-        `split_clips boundary matching failed at clip_${failedAt.index}: start="${failedAt.startText}" end="${failedAt.endText}"`,
-      )
     }
   } finally {
     await streamCallbacks.flush()

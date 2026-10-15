@@ -1,7 +1,7 @@
 You are a story clip segmentation expert.
 Split the full text into clip candidates for downstream screenplay conversion.
 
-Full text:
+Numbered source units (IDs are not part of the original text):
 {input}
 
 Location library:
@@ -16,8 +16,7 @@ Character introductions:
 Output format (JSON array only):
 [
   {
-    "start": "exact start snippet from source text (>=5 chars)",
-    "end": "exact end snippet from source text (>=5 chars)",
+    "end_segment": 10,
     "summary": "short clip summary",
     "location": "best matched location name",
     "characters": ["Character A", "Character B"]
@@ -25,7 +24,7 @@ Output format (JSON array only):
 ]
 
 Rules:
-1. Keep clips contiguous, ordered, and fully covering the source text.
+1. Select only end_segment IDs from the numbered source. They must be strictly increasing integers; the final end_segment MUST equal the final source ID. The program extracts contiguous original text starting at ID 1, then after each previous cut. Do not output start/end snippets or omit titles, character introductions, or the ending.
 2. Prefer natural scene/drama boundaries.
 3. Minimize over-splitting.
 4. location and characters should prefer exact names from libraries when possible.

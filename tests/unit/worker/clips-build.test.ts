@@ -13,7 +13,7 @@ const prismaMock = vi.hoisted(() => ({
 }))
 
 const llmMock = vi.hoisted(() => ({
-  chatCompletion: vi.fn(async () => ({ id: 'completion-1' })),
+  chatCompletion: vi.fn(async (..._args: unknown[]) => ({ id: 'completion-1' })),
   getCompletionContent: vi.fn(),
 }))
 
@@ -45,20 +45,6 @@ vi.mock('@/lib/workers/handlers/llm-stream', () => ({
 vi.mock('@/lib/prompt-i18n', () => ({
   PROMPT_IDS: { NP_AGENT_CLIP: 'np_agent_clip' },
   buildPrompt: vi.fn(() => 'clip-split-prompt'),
-}))
-vi.mock('@/lib/novel-promotion/story-to-script/clip-matching', () => ({
-  createClipContentMatcher: (content: string) => ({
-    matchBoundary: (start: string, end: string, fromIndex = 0) => {
-      const startIndex = content.indexOf(start, fromIndex)
-      if (startIndex === -1) return null
-      const endStart = content.indexOf(end, startIndex)
-      if (endStart === -1) return null
-      return {
-        startIndex,
-        endIndex: endStart + end.length,
-      }
-    },
-  }),
 }))
 
 import { handleClipsBuildTask } from '@/lib/workers/handlers/clips-build'
@@ -96,14 +82,13 @@ describe('worker clips-build behavior', () => {
       id: 'episode-1',
       name: '第一集',
       novelPromotionProjectId: 'np-project-1',
-      novelText: 'A START one END B START two END C',
+      novelText: 'START one END',
     })
 
     llmMock.getCompletionContent.mockReturnValue(
       JSON.stringify([
         {
-          start: 'START one',
-          end: 'END',
+          end_segment: 1,
           summary: 'first clip',
           location: 'Old Town',
           characters: ['Hero'],
@@ -129,8 +114,8 @@ describe('worker clips-build behavior', () => {
     expect(prismaMock.novelPromotionClip.create).toHaveBeenCalledWith({
       data: {
         episodeId: 'episode-1',
-        startText: 'START one',
-        endText: 'END',
+        startText: 'START one END',
+        endText: 'START one END',
         summary: 'first clip',
         location: 'Old Town',
         characters: JSON.stringify(['Hero']),
@@ -140,18 +125,38 @@ describe('worker clips-build behavior', () => {
     })
   })
 
-  it('AI boundaries cannot be matched -> explicit boundary error', async () => {
+  it('AI cut number is outside source -> explicit validation error without deleting existing clips', async () => {
     llmMock.getCompletionContent.mockReturnValue(
       JSON.stringify([
         {
-          start: 'NOT_FOUND_START',
-          end: 'NOT_FOUND_END',
+          end_segment: 99,
           summary: 'bad clip',
         },
       ]),
     )
 
     const job = buildJob({ episodeId: 'episode-1' })
-    await expect(handleClipsBuildTask(job)).rejects.toThrow('split_clips boundary matching failed')
+    await expect(handleClipsBuildTask(job)).rejects.toThrow('invalid_or_overlapping_end_segment')
+    expect(prismaMock.novelPromotionClip.deleteMany.mock.calls).toEqual([])
+    expect(prismaMock.novelPromotionClip.create.mock.calls).toEqual([])
+  })
+
+  it('overlapping boundaries -> corrective retry names the overlap and only validated original text is persisted', async () => {
+    const novelText = '林浩走到门前。\n陈默让大家堵门。\n阿杰看向窗外。'
+    prismaMock.novelPromotionEpisode.findUnique.mockResolvedValue({ id: 'episode-1', novelPromotionProjectId: 'np-project-1', novelText })
+    llmMock.getCompletionContent
+      .mockReturnValueOnce(JSON.stringify([
+        { end_segment: 2 },
+        { end_segment: 2 },
+      ]))
+      .mockReturnValueOnce(JSON.stringify([{ end_segment: 3, summary: '大家堵门' }]))
+    expect(await handleClipsBuildTask(buildJob({}))).toEqual({ episodeId: 'episode-1', count: 1 })
+    const messages = llmMock.chatCompletion.mock.calls[1][2] as Array<{ role: string; content: string }>
+    expect(messages[0].content).toContain('"reason":"invalid_or_overlapping_end_segment"')
+    expect(messages[0].content).toContain('"clipId":"clip_2"')
+    expect(prismaMock.novelPromotionClip.create).toHaveBeenCalledWith({
+      data: { episodeId: 'episode-1', startText: '林浩走到门前。', endText: '阿杰看向窗外。', summary: '大家堵门', location: null, characters: null, content: novelText },
+      select: { id: true },
+    })
   })
 })
