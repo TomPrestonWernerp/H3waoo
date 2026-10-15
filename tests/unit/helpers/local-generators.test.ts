@@ -55,6 +55,26 @@ describe('local generator adapter', () => {
     expect(result.videoUrl).toContain('/api/files/video/local-model/')
     expect(stages).toEqual(['video', 'idle'])
   })
+  it.each([
+    ['3:2', 864, 576],
+    ['2:3', 576, 864],
+  ] as const)('character image ratio %s -> uses matching Flux latent and scheduler dimensions at full quality', async (aspectRatio, width, height) => {
+    const result = await new LocalImageGenerator().generate({ userId: 'user', prompt: '同一个角色的完整形象设定图', options: { aspectRatio } })
+    expect(submitted!['6'].inputs).toEqual({ width, height, batch_size: 1 })
+    expect(submitted!['9'].inputs).toEqual({ width, height, steps: 25 })
+    expect(submitted!['4'].inputs.text).toBe('同一个角色的完整形象设定图')
+    expect(submitted!['1'].inputs.unet_name).toBe('flux-2-klein-base-4b.safetensors')
+    expect(result).toEqual({ success: true, imageBase64: Buffer.from('actual-generated-media').toString('base64') })
+    expect(stages).toEqual(['image', 'idle'])
+  })
+  it('unsupported image ratio -> rejects before activating GPU instead of substituting another ratio', async () => {
+    await expect(new LocalImageGenerator().generate({ userId: 'user', prompt: '角色', options: { aspectRatio: '7:2' } })).rejects.toThrow('不支持画面比例 7:2')
+    expect(boundary.http.mock.calls).toEqual([])
+  })
+  it('image-only 3:2 ratio supplied to H3 -> preserves video validation before submitting a GPU job', async () => {
+    await expect(new LocalVideoGenerator().generate({ userId: 'user', imageUrl: 'unused', options: { aspectRatio: '3:2' } })).rejects.toThrow('不支持画面比例 3:2')
+    expect(boundary.http.mock.calls).toEqual([])
+  })
   it('H3 first/last-frame requested -> rejects unsupported workflow before submitting a GPU job', async () => {
     await expect(new LocalVideoGenerator().generate({ userId: 'user', imageUrl: 'unused', options: { lastFrameImageUrl: 'last' } })).rejects.toThrow('首尾帧')
     expect(boundary.http.mock.calls).toEqual([])

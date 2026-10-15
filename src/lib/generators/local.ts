@@ -21,9 +21,15 @@ function dimensions(graph: ComfyGraph, width: number, height: number): ComfyGrap
   }
   return graph
 }
-function size(options: GenerateOptions = {}): [number, number] {
+function size(kind: 'image' | 'video', options: GenerateOptions = {}): [number, number] {
   if (options.resolution && options.resolution !== 'local-quality') throw new Error('本地工作流仅支持 local-quality 质量档')
   const ratios: Record<string, [number, number]> = { '16:9': [960, 544], '9:16': [544, 960], '1:1': [704, 704], '4:3': [832, 624], '3:4': [624, 832] }
+  // Character sheets and reference edits request 3:2. Flux dimensions must
+  // reach both the latent and its scheduler; keep this separate from H3 sizes.
+  if (kind === 'image') {
+    ratios['3:2'] = [864, 576]
+    ratios['2:3'] = [576, 864]
+  }
   const result = ratios[options.aspectRatio || '16:9']
   if (!result) throw new Error(`本地工作流不支持画面比例 ${options.aspectRatio}`)
   return result
@@ -77,7 +83,7 @@ async function generatedFile(directory: string, context: LocalContext, kind: 'im
 
 export class LocalImageGenerator implements ImageGenerator {
   async generate(params: ImageGenerateParams) {
-    const [width, height] = size(params.options)
+    const [width, height] = size('image', params.options)
     if ((params.referenceImages?.length || 0) > 4) throw new Error('本地参考图最多 4 张')
     return localInvocation('image', params, async (directory, context) => {
       const output = await generatedFile(directory, context, 'image', async () => {
@@ -91,7 +97,7 @@ export class LocalImageGenerator implements ImageGenerator {
 
 export class LocalVideoGenerator implements VideoGenerator {
   async generate(params: VideoGenerateParams) {
-    const [width, height] = size(params.options)
+    const [width, height] = size('video', params.options)
     const duration = params.options?.duration ?? 5
     if (!Number.isInteger(duration) || duration < 2 || duration > 10) throw new Error('本地 H3 单镜头时长须为 2–10 秒整数')
     if (params.options?.fps && params.options.fps !== 24) throw new Error('本地 H3 工作流使用 24 fps')
