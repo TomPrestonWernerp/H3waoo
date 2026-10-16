@@ -17,6 +17,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from local_voice import LocalVoiceEngine, MODEL_NAMES
 from local_vision import VISION_MODEL, VISION_PROJECTOR, inspect_visual
+from local_layout import plan_regions
+from local_speech_check import check_speech
+from local_anatomy import inspect_anatomy,merge_anatomy
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("LOCAL_PRODUCTION_ROOT", ROOT / "data/local-production")).resolve()
@@ -92,7 +95,9 @@ def start_llama(mode: str = 'text') -> None:
     with (logs / "llama.log").open("ab") as output:
         arguments = [str(executable), "-m", str(model), "--host", "127.0.0.1", "--port", "8081", "-ngl", "99", "-c", "16384", "-np", "1", "--jinja"]
         if mode == 'vision':
-            arguments += ['--mmproj', str(checked_path(str(MODELS / 'vision' / VISION_PROJECTOR))), '--image-max-tokens', '1024']
+            # Qwen-VL grounding requires at least 1024 image tokens. A maximum
+            # alone leaves the default minimum too low for anatomy/identity checks.
+            arguments += ['--mmproj', str(checked_path(str(MODELS / 'vision' / VISION_PROJECTOR))), '--image-min-tokens', '1024', '--image-max-tokens', '1024']
         LLAMA = subprocess.Popen(arguments, stdout=output, stderr=output, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     for _ in range(180):
         if LLAMA.poll() is not None:
@@ -152,6 +157,8 @@ def activate_route(body: StageRequest):
 @app.get('/models')
 def models():
     installed = []
+    if all((MODELS/'asr/faster-whisper-large-v3-turbo'/name).is_file() for name in ['model.bin','config.json','tokenizer.json']):
+        installed.append('whisper-large-v3-turbo')
     if (MODELS / 'llm/Qwen3-8B-Q4_K_M.gguf').is_file() and (ROOT / 'runtime/llama/llama-server.exe').is_file():
         installed.append('qwen3-8b-q4')
     tts = MODELS / 'tts/Qwen3-TTS-12Hz-0.6B-CustomVoice'
@@ -361,6 +368,38 @@ class VisualCheckRequest(BaseModel):
     expectation: str = Field(min_length=1, max_length=12000)
 
 
+class SpeechCheckRequest(BaseModel):
+    source: str
+    expected_lines: list[str] = Field(max_length=60)
+
+
+@app.post('/audio-check')
+def audio_check(body: SpeechCheckRequest):
+    # CPU recognition is safe while ComfyUI owns the GPU. Never switch its models.
+    with LOCK:
+        return check_speech(checked_path(body.source),body.expected_lines,MODELS)
+
+
+class LayoutPerson(BaseModel):
+    name: str = Field(min_length=1,max_length=100)
+    file: str = Field(min_length=1)
+
+
+class VisualLayoutRequest(BaseModel):
+    source: str
+    people: list[LayoutPerson] = Field(min_length=1)
+    expectation: str = Field(min_length=1,max_length=16000)
+
+
+@app.post('/visual-layout')
+def visual_layout(body: VisualLayoutRequest):
+    with LOCK:
+        source=checked_path(body.source)
+        people=[{'name':item.name,'file':str(checked_path(item.file))} for item in body.people]
+        start_llama('vision')
+        return plan_regions(source,people,body.expectation,lambda params:request_json('http://127.0.0.1:8081/v1/chat/completions',params,timeout=900))
+
+
 @app.post('/visual-check')
 def visual_check(body: VisualCheckRequest):
     with LOCK:
@@ -380,8 +419,13 @@ def visual_check(body: VisualCheckRequest):
                 ffmpeg(['-ss', str(probe['duration'] * ratio), '-i', str(source), '-frames:v', '1', str(frame)])
                 candidates.append(frame)
         start_llama('vision')
-        return inspect_visual(candidates, references, body.expected_names, body.expectation,
-                              lambda params: request_json('http://127.0.0.1:8081/v1/chat/completions', params, timeout=900))
+        infer=lambda params:request_json('http://127.0.0.1:8081/v1/chat/completions',params,timeout=900)
+        report=inspect_visual(candidates,references,body.expected_names,body.expectation,infer)
+        if body.expected_names:
+            findings=inspect_anatomy(candidates,infer)
+            source.with_name(source.stem+'-anatomy.json').write_text(json.dumps(findings,ensure_ascii=False,indent=2),encoding='utf8')
+            report=merge_anatomy(report,findings)
+        return report
 
 
 @app.post('/prepare-image')

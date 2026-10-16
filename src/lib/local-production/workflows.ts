@@ -1,6 +1,7 @@
 import { localConfig } from './config'
 import type { ComfyGraph, LocalQuality, LocalShot } from './types'
 import { nativeAudioPrompt, type NativeAudio, type NativeVoiceReference } from './native-audio'
+import { framingConstraint, movementConstraint } from './shot-controls'
 
 export function imageGraph(prompt: string, references: string[], seed: number, quality: LocalQuality, layoutReferenceIndex?: number): ComfyGraph {
   const config = localConfig()
@@ -55,9 +56,12 @@ export function h3Graph(template: ComfyGraph, shot: LocalShot, images: string[],
   const referenceNode = graph['136']
   if (referenceNode.class_type !== 'MiniMaxH3ReferenceToVideo') throw new Error('Unexpected H3 workflow template')
   for (const key of Object.keys(referenceNode.inputs)) if (key.startsWith('ref_')) delete referenceNode.inputs[key]
-  const subjectDefinitions = images.map((_, index) => index === 0 ? '<Picture 1> defines the opening frame, including the complete cast, their identities, costumes, positions, environment and visual style. Begin from this frame.' : `<Picture ${index + 1}> is a visual reference. Preserve the supplied character identity, clothing and comic style.`).join('\n')
+  const subjectDefinitions = images.map((_, index) => index === 0 ? '<Picture 1> defines the opening frame, including the complete cast, their identities, costumes, positions, environment and visual style. Begin from this frame.' : `<Picture ${index + 1}> is a visual reference. Preserve the supplied character identity, clothing and established visual style.`).join('\n')
   const speech = nativeAudioPrompt(audio, voices)
-  referenceNode.inputs.prompt = `subject_definitions:\n${subjectDefinitions}\n${speech.definitions}\n${motion ? '<Video 1> supplies camera movement only; do not copy its characters, scenery, text or audio.' : ''}\n\nsummary:\n[reference generation${voices.length ? ' + audio reference' : ''}] A single continuous comic-film shot: ${shot.description}\n\nretention_analysis:\nPreserve the character faces, hairstyles, proportions, costumes and scene from the supplied pictures.\n${speech.retention}\n\ndetailed_description:\n[Shot 1] ${shot.videoPrompt}\n${speech.dialogue}\nGenerate natural synchronized speech and mouth movements for the specified dialogue. Do not speak the voice sample's original words. No cuts, text, subtitles or logos.\n\noverall_soundscape:\nNatural environmental sound and physical sound effects appropriate to the scene, balanced below the dialogue.\n\nnon_diegetic_music:\nNone.`
+  const camera=[framingConstraint(shot.shotType),movementConstraint(shot.cameraMove)].filter(Boolean).join('. ')
+  const directions=[shot.photographyRules?JSON.stringify(JSON.parse(shot.photographyRules) as unknown):'',shot.actingNotes?JSON.stringify(JSON.parse(shot.actingNotes) as unknown):''].filter(Boolean).join('\n')
+  const speechDirection = audio.lines.length ? 'Generate natural synchronized speech and mouth movements only for the specified dialogue. Do not speak the voice sample original words or add extra dialogue.' : 'No dialogue, narration, singing or intelligible speech. Keep mouths naturally closed unless required by the physical action; generate only scene ambience and physical sound effects.'
+  referenceNode.inputs.prompt = `subject_definitions:\n${subjectDefinitions}\n${speech.definitions}\n${motion ? '<Video 1> supplies camera movement only; do not copy its characters, scenery, text or audio.' : ''}\n\nsummary:\n[reference generation${voices.length ? ' + audio reference' : ''}] A single continuous film shot: ${shot.description}\n\nretention_analysis:\nPreserve the character faces, hairstyles, proportions, costumes and scene from the supplied pictures.\n${speech.retention}\n\ndetailed_description:\n[Shot 1] ${camera ? `Required camera direction: ${camera} ` : ''}${shot.videoPrompt}\n${speech.dialogue}\n${directions ? `Explicit photography and acting directives; canonical identity and environment take priority: ${directions}` : ''}\n${speechDirection} No cuts, text, subtitles or logos.\n\noverall_soundscape:\nNatural environmental sound and physical sound effects appropriate to the scene, balanced below the dialogue.\n\nnon_diegetic_music:\nNone.`
   referenceNode.inputs.width = quality === 'quality' ? 960 : 608
   referenceNode.inputs.height = quality === 'quality' ? 544 : 352
   referenceNode.inputs.length = Math.ceil((duration * 24 - 4) / 4) * 4 + 4

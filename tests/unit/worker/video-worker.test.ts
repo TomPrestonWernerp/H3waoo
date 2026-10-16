@@ -160,13 +160,17 @@ describe('worker video processor behavior', () => {
     await expect(processor!(job)).rejects.toThrow('VIDEO_MODEL_REQUIRED: payload.videoModel is required')
   })
   it('local H3 video -> passes saved character timbre and exact dialogue to joint generation, persists native audio mode', async () => {
+    utilsMock.resolveVideoSourceFromGeneration.mockResolvedValueOnce({url:'https://provider.example/video.mp4',duration:5.17})
+    prismaMock.novelPromotionPanel.findUnique.mockResolvedValue({...buildPanel(),shotType:'平视近景',cameraMove:'微微摇晃'})
     prismaMock.novelPromotionVoiceLine.findMany.mockResolvedValue([{ speaker:'林浩', content:'先别出声。', lineIndex:0 }])
     prismaMock.novelPromotionProject.findUnique.mockResolvedValue({characters:[{name:'林浩',customVoiceUrl:'voice/lin.wav',appearances:[{appearanceIndex:0,changeReason:'初始形象',imageUrl:'images/lin.png',imageUrls:JSON.stringify(['images/lin.png']),selectedIndex:0}]}],locations:[]})
     prismaMock.novelPromotionPanel.findFirst.mockResolvedValue(null)
     await workerState.processor!(buildJob({type:TASK_TYPE.VIDEO_PANEL,payload:{videoModel:'local::h3-ref2va-int8',generationOptions:{generateAudio:true,duration:5}}}))
     const options=utilsMock.resolveVideoSourceFromGeneration.mock.calls[0][1].options
     expect(options.nativeAudio).toEqual({speakers:[{name:'林浩',referenceAudioUrl:'/api/files/voice/lin.wav'}],lines:[{speaker:'林浩',text:'先别出声。',offscreen:false}]})
-    expect(prismaMock.novelPromotionPanel.update.mock.calls[0][0]).toEqual({where:{id:'panel-1'},data:{videoUrl:'cos/lip-sync/video.mp4',videoGenerationMode:'native-audio'}})
+    expect(options.shotType).toBe('平视近景')
+    expect(options.cameraMove).toBe('微微摇晃')
+    expect(prismaMock.novelPromotionPanel.update.mock.calls[0][0]).toEqual({where:{id:'panel-1'},data:{videoUrl:'cos/lip-sync/video.mp4',videoGenerationMode:'native-audio',duration:5.17}})
   })
 
   it('local H3 video fails physics twice -> never uploads or replaces the existing movie', async () => {

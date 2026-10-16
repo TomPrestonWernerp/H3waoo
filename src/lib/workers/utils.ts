@@ -174,6 +174,7 @@ export async function resolveImageSourceFromGeneration(
       provider?: string
       layoutReferenceIndex?: number
       candidateIndex?: number
+      continuitySubjects?: Array<{name:string;referenceIndex:number}>
       seed?: number
     }
     pollProgress?: { start?: number; end?: number }
@@ -295,7 +296,7 @@ export async function resolveVideoSourceFromGeneration(
     }
     pollProgress?: { start?: number; end?: number }
   },
-): Promise<{ url: string; downloadHeaders?: Record<string, string> }> {
+): Promise<{ url: string; downloadHeaders?: Record<string, string>;duration?:number }> {
   const logger = scopedWorkerUtilLogger(job, 'worker.video.generate_source')
   const startedAt = Date.now()
 
@@ -377,7 +378,7 @@ export async function resolveVideoSourceFromGeneration(
       message: 'video source generation completed',
       durationMs: Date.now() - startedAt,
     })
-    return { url: result.videoUrl }
+    return { url: result.videoUrl,...(result.duration!==undefined?{duration:result.duration}:{}) }
   }
 
   const externalId = normalizeExternalId(result, 'VIDEO')

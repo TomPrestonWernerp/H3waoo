@@ -9,6 +9,10 @@ export interface LocalShot {
   description: string
   imagePrompt: string
   videoPrompt: string
+  shotType?: string
+  cameraMove?: string
+  photographyRules?: string
+  actingNotes?: string
   narration: string
   speakerId: string
   duration: number
@@ -24,6 +28,7 @@ export interface LocalManifest {
   artifacts: Record<string, LocalArtifact>
   executions: Record<string, ComfyExecution>
   inspections?: Record<string, import('./visual-quality').VisualQualityReport>
+  speechInspections?: Record<string, import('./speech-quality').SpeechQualityReport>
 }
 export interface LocalContext {
   taskId: string

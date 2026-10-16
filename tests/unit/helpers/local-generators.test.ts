@@ -28,6 +28,8 @@ describe('local generator adapter', () => {
       const route = new URL(url).pathname
       if (route === '/prepare-audio') { const body=JSON.parse(options.body || '{}'); copyFileSync(body.source,body.destination); return Response.json({file:body.destination}) }
       if (route === '/queue') return Response.json({queue_running:[],queue_pending:[]})
+      if (route === '/audio-check') { const body=JSON.parse(options.body || '{}'); return Response.json({accepted:true,expectedText:body.expected_lines.join(''),transcript:body.expected_lines.join(''),editDistance:0,characterErrorRate:0,speechSeconds:body.expected_lines.length?1:0,uncertain:false,reason:'verified'}) }
+      if(route==='/probe-media')return Response.json({duration:5.17,width:960,height:544,hasVideo:true,hasAudio:true})
       if (route === '/activate') { stages.push(JSON.parse(options.body || '{}').stage); return new Response('{}') }
       if (route === '/chat') return new Response(JSON.stringify({ completion: { id: 'actual-llama-id', model: 'local', object: 'chat.completion', choices: [{ message: { role: 'assistant', content: '[{"name":"林浩"}]' }, finish_reason: 'stop' }], usage: { prompt_tokens: 25, completion_tokens: 12, total_tokens: 37 } } }))
       if (route === '/prompt') { const body = JSON.parse(options.body || '{}'); submitted = body.prompt; promptId = body.prompt_id; return new Response(JSON.stringify({ prompt_id: promptId })) }
@@ -48,13 +50,16 @@ describe('local generator adapter', () => {
   })
   it('local video model -> submits H3 with native audio and stores the actual video under local storage', async () => {
     kind = 'video'
-    const result = await new LocalVideoGenerator().generate({ userId: 'user', imageUrl: 'data:image/png;base64,aW1hZ2U=', prompt: '角色推开门', options: { duration: 5, fps: 24, aspectRatio: '9:16', generateAudio: true } })
+    const result = await new LocalVideoGenerator().generate({ userId: 'user', imageUrl: 'data:image/png;base64,aW1hZ2U=', prompt: '角色推开门', options: { duration: 5, fps: 24, aspectRatio: '9:16', generateAudio: true,shotType:'平视近景',cameraMove:'微微摇晃' } })
     expect(submitted!['136'].inputs).toMatchObject({ width: 544, height: 960, length: 120 })
     expect(submitted!['136'].inputs.prompt).toContain('角色推开门')
+    expect(submitted!['136'].inputs.prompt).toContain('frame the subject from the chest upward')
+    expect(submitted!['136'].inputs.prompt).toContain('Subtle handheld camera sway')
     expect(submitted!['130'].inputs.audio).toEqual(['121', 0])
     expect(submitted!['124'].inputs.steps).toBe(25)
     expect(boundary.upload.mock.calls[0][0]).toEqual(Buffer.from('actual-generated-media'))
     expect(result.videoUrl).toContain('/api/files/video/local-model/')
+    expect(result.duration).toBe(5.17)
     expect(stages).toEqual(['video', 'idle'])
   })
   it('saved character voice supplied to local adapter -> stages the real WAV and binds its timbre to new native dialogue', async () => {
@@ -67,6 +72,32 @@ describe('local generator adapter', () => {
     expect(submitted!['130'].inputs.audio).toEqual(['121',0])
     expect(submitted!['124'].inputs.steps).toBe(25)
     expect(stages).toEqual(['video','idle'])
+  })
+  it('native H3 invents words twice -> rejects both takes before uploading any formal video',async()=>{
+    kind='video'
+    const original=boundary.http.getMockImplementation()!
+    boundary.http.mockImplementation((url:string,options:{body?:string}={})=>new URL(url).pathname==='/audio-check'
+      ? Promise.resolve(Response.json({accepted:false,expectedText:'别出声',transcript:'大家好',editDistance:3,characterErrorRate:1,speechSeconds:1,uncertain:false,reason:'Wrong words'}))
+      : original(url,options))
+    await expect(new LocalVideoGenerator().generate({userId:'u',imageUrl:'data:image/png;base64,aW1hZ2U=',options:{nativeAudio:{speakers:[{name:'A'}],lines:[{speaker:'A',text:'别出声'}]}}})).rejects.toThrow('语音自检两次未通过')
+    expect(boundary.upload.mock.calls).toEqual([])
+    const graphs=boundary.http.mock.calls.filter(call=>new URL(call[0]).pathname==='/prompt').map(call=>JSON.parse(call[1].body).prompt)
+    expect(graphs).toHaveLength(2)
+    expect(graphs[1]['136'].inputs.prompt).toContain('Speak ONLY the exact dialogue')
+    expect(graphs[1]['129'].inputs.noise_seed).not.toBe(graphs[0]['129'].inputs.noise_seed)
+  })
+  it('first take adds words, second take matches -> publishes only the checked second take and retains original dialogue',async()=>{
+    kind='video'
+    const original=boundary.http.getMockImplementation()!
+    let count=0
+    boundary.http.mockImplementation((url:string,options:{body?:string}={})=>{
+      if(new URL(url).pathname==='/audio-check'&&count++===0)return Promise.resolve(Response.json({accepted:false,expectedText:'别出声',transcript:'别出声你好',editDistance:2,characterErrorRate:2/3,speechSeconds:1,uncertain:false,reason:'Extra words'}))
+      return original(url,options)
+    })
+    const result=await new LocalVideoGenerator().generate({userId:'u',imageUrl:'data:image/png;base64,aW1hZ2U=',options:{nativeAudio:{speakers:[{name:'A'}],lines:[{speaker:'A',text:'别出声'}]}}})
+    expect(result.success).toBe(true)
+    expect(boundary.upload.mock.calls).toHaveLength(1)
+    expect(submitted!['136'].inputs.prompt).toContain('<d>[Chinese] 别出声</d>')
   })
   it.each([
     ['3:2', 864, 576],

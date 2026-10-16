@@ -6,16 +6,19 @@ import { MediaImageWithLoading } from '@/components/media/MediaImageWithLoading'
 import TaskStatusInline from '@/components/task/TaskStatusInline'
 import { resolveTaskPresentationState } from '@/lib/task/presentation'
 import { AppIcon } from '@/components/ui/icons'
+import type {CandidateReviewSummary} from '@/lib/local-production/candidate-review'
 
 interface PanelCandidateData {
   candidates: string[]
   selectedIndex: number
+  reviews?:Record<string,CandidateReviewSummary>
 }
 
 interface ImageSectionCandidateModeProps {
   panelId: string
   imageUrl: string | null
   candidateData: PanelCandidateData
+  isGenerating?:boolean
   onSelectCandidateIndex: (panelId: string, index: number) => void
   onConfirmCandidate: (panelId: string, imageUrl: string) => Promise<void>
   onCancelCandidate: (panelId: string) => void
@@ -26,6 +29,7 @@ export default function ImageSectionCandidateMode({
   panelId,
   imageUrl,
   candidateData,
+  isGenerating=false,
   onSelectCandidateIndex,
   onConfirmCandidate,
   onCancelCandidate,
@@ -40,7 +44,8 @@ export default function ImageSectionCandidateMode({
   }
 
   const safeSelectedIndex = Math.min(candidateData.selectedIndex, validCandidates.length - 1)
-  const confirmingState = isConfirming
+  const review=candidateData.reviews?.[validCandidates[safeSelectedIndex]]
+  const confirmingState = isConfirming||isGenerating
     ? resolveTaskPresentationState({
       phase: 'processing',
       intent: 'process',
@@ -99,7 +104,7 @@ export default function ImageSectionCandidateMode({
           <div className="flex gap-1">
             <button
               onClick={() => onCancelCandidate(panelId)}
-              disabled={isConfirming}
+              disabled={isConfirming||isGenerating}
               className="glass-btn-base glass-btn-secondary px-2 py-1 text-xs rounded disabled:opacity-50 disabled:cursor-not-allowed"
             >
               取消候选
@@ -120,10 +125,10 @@ export default function ImageSectionCandidateMode({
                   _ulogInfo('[ImageSection] isConfirming 状态已重置为 false (失败重试)')
                 }
               }}
-              disabled={isConfirming}
+              disabled={isConfirming||isGenerating}
               className="glass-btn-base glass-btn-primary flex items-center gap-1 rounded px-2 py-1 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {isConfirming ? (
+              {isConfirming||isGenerating ? (
                 <TaskStatusInline state={confirmingState} className="text-white [&>span]:text-white [&_svg]:text-white" />
               ) : (
                 t('common.confirm')
@@ -133,7 +138,13 @@ export default function ImageSectionCandidateMode({
         </div>
       </div>
 
-      <div className="glass-chip glass-chip-success absolute top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 text-xs">
+      {review&&!review.accepted&&<details className="absolute top-10 left-2 right-2 max-h-28 overflow-auto rounded-lg bg-amber-50/95 px-2 py-1 text-xs text-amber-950" aria-label={t('image.reviewIssues')}>
+        <summary className="cursor-pointer">{t('image.reviewIssues')} · {t('image.previewOnly')}</summary>
+        <ul className="mt-1 list-disc pl-4">{review.issues.map((issue,index)=><li key={index}>{issue}</li>)}</ul>
+      </details>}
+
+      <div className="glass-chip glass-chip-info absolute top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 text-xs">
+        {t('image.previewOnly')} · {review?.composition==='back-view'?`${t('image.backViewVariant')} · `:''}
         {t('image.candidateCount', { count: safeSelectedIndex + 1 })}/{validCandidates.length}
         {candidateData.candidates.length > validCandidates.length &&
           ` (${t('image.candidateGenerating', { count: candidateData.candidates.length - validCandidates.length })})`}

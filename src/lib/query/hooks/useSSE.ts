@@ -189,6 +189,10 @@ export function useSSE({ projectId, episodeId, enabled = true, onEvent }: UseSSE
           lastError,
         })
 
+        if(normalizedLifecycleType===TASK_EVENT_TYPE.PROCESSING&&eventPayload?.stage==='candidate_preview_ready'){
+          invalidateByTarget(targetType,resolvedEpisodeId)
+        }
+
         if (
           normalizedLifecycleType === TASK_EVENT_TYPE.CREATED ||
           normalizedLifecycleType === TASK_EVENT_TYPE.PROCESSING

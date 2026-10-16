@@ -8,6 +8,8 @@ import { resetBillingState } from '../../helpers/db-reset'
 import { createTestUser, seedBalance } from '../../helpers/billing-fixtures'
 import { addTaskJob } from '@/lib/task/queues'
 import { listRunEventsAfterSeq } from '@/lib/run-runtime/service'
+import { tryUpdateTaskProgress } from '@/lib/task/service'
+import { resolveTaskLocaleFromBody } from '@/lib/task/resolve-locale'
 
 vi.mock('@/lib/task/queues', () => ({
   addTaskJob: vi.fn(async () => ({ id: 'mock-job' })),
@@ -21,6 +23,18 @@ describe('billing/submitter integration', () => {
   beforeEach(async () => {
     await resetBillingState()
     process.env.BILLING_MODE = 'ENFORCE'
+  })
+  it('progress updates must preserve locale, generation inputs and run identity for restart recovery', async () => {
+    process.env.BILLING_MODE='OFF'
+    const user=await createTestUser()
+    const result=await submitTask({userId:user.id,locale:'zh',projectId:'local-project',type:TASK_TYPE.IMAGE_PANEL,targetType:'NovelPromotionPanel',targetId:'panel-1',payload:{panelId:'panel-1',candidateCount:2,meta:{custom:'keep'}}})
+    const before=await prisma.task.findUniqueOrThrow({where:{id:result.taskId}})
+    const original=before.payload as Record<string,unknown>
+    expect(await tryUpdateTaskProgress(result.taskId,82,{stage:'visual_quality_rejected',message:'修正人物形象',meta:{retry:1}})).toBe(true)
+    expect(await tryUpdateTaskProgress(result.taskId,90,{stage:'visual_quality_gate'})).toBe(true)
+    const saved=await prisma.task.findUniqueOrThrow({where:{id:result.taskId}})
+    expect(saved.payload).toMatchObject({panelId:'panel-1',candidateCount:2,runId:original.runId,stage:'visual_quality_gate',meta:{locale:'zh',custom:'keep',retry:1}})
+    expect(resolveTaskLocaleFromBody(saved.payload)).toBe('zh')
   })
   it('local job with one attempt -> disables implicit BullMQ resubmission', async () => {
     const user = await createTestUser()

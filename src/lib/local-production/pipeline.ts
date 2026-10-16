@@ -11,6 +11,7 @@ import { continuityLibrary, continuityReference, saveContinuity } from './contin
 import type { ComfyGraph, LocalContext, LocalManifest, LocalPlan } from './types'
 import { composePanelPrompt, type PanelReference } from './panel-continuity'
 import { inspectLocalMedia, qualityFeedback } from './visual-quality'
+import { inspectSpeech } from './speech-quality'
 
 export async function generateLocalPlan(context: LocalContext, novel: string, shotCount: number, style: string): Promise<LocalPlan> {
   return withLocalGpu(context.signal, context.checkpoint, () => withRuntimeRelease(async () => {
@@ -92,14 +93,20 @@ async function produceLocked(context: LocalContext): Promise<ProductionResult> {
     await comfyRequest('/free', { unload_models: true, free_memory: true }, context.signal)
     return destination
   }
-  async function checkedGenerate(key:string,build:(feedback:string,attempt:number)=>ComfyGraph,node:string,kind:'image'|'video',references:PanelReference[],expectation:string):Promise<string>{
+  async function checkedGenerate(key:string,build:(feedback:string,attempt:number)=>ComfyGraph,node:string,kind:'image'|'video',references:PanelReference[],expectation:string,expectedSpeech?:string[]):Promise<string>{
     const existing=await verifiedArtifact(runDirectory,manifest,key)
-    if(existing&&manifest.inspections?.[key]?.accepted)return existing
+    if(existing&&manifest.inspections?.[key]?.accepted && (kind==='image'||manifest.speechInspections?.[key]?.accepted))return existing
     const prepared=await Promise.all(references.map(async reference=>({...reference,url:`data:image/png;base64,${(await readFile(resolveInside(localConfig().comfyInput,reference.url))).toString('base64')}`})))
     let feedback=''
     for(let attempt=0;attempt<(kind==='image'?3:2);attempt++){
       const candidateKey=`${key}-attempt-${attempt}`
       const candidate=await generate(candidateKey,build(feedback,attempt),node,kind)
+      const speech=kind==='video'?await inspectSpeech(candidate,expectedSpeech || [],context.signal):undefined
+      if(speech){
+        await writeJson(path.join(runDirectory,`${candidateKey}.speech.json`),speech)
+        if(!speech.accepted){feedback=`Incorrect speech. Say ONLY the exact script inside the dialogue tags, without extra words, omissions, repeats or paraphrases. Heard: ${speech.transcript}`;await context.progress(80,'语音与剧本不符，未采用该视频，正在重试');continue}
+        manifest.speechInspections||={};manifest.speechInspections[key]=speech
+      }
       const inspection=await inspectLocalMedia({source:`data:${kind==='image'?'image/png':'video/mp4'};base64,${(await readFile(candidate)).toString('base64')}`,kind,references:prepared,expectation,taskId:context.taskId,checkpoint:context.checkpoint,gpuAlreadyLocked:true,progress:message=>context.progress(80,message)})
       if(inspection.accepted){
         manifest.artifacts[key]=manifest.artifacts[candidateKey]
@@ -193,7 +200,7 @@ async function produceLocked(context: LocalContext): Promise<ProductionResult> {
     const visualReferences:PanelReference[]=[{url:locations.get(shot.locationId)!,role:'scene',name:shot.locationId,description:''},...shot.characterIds.map(id=>({url:characters.get(id)!,role:'character' as const,name:plan.characters.find(c=>c.id===id)!.name,description:''})),{url:references[0],role:'continuity',name:'approved-opening-frame',description:''}]
     await checkedGenerate(`video-${shot.id}`,(feedback,attempt)=>h3Graph(template, {...shot,videoPrompt:`${shot.videoPrompt}\n${feedback}`}, references, motion, duration, context.quality, seed(shot.id)+attempt, {
       speakers: [{ name: speaker.name }], lines: [{ speaker: speaker.name, text: shot.narration, offscreen: !shot.characterIds.includes(speaker.id) }],
-    }, [{ name: speaker.name, file: timbres.get(speaker.id)! }]), '92', 'video',visualReferences,shot.videoPrompt)
+    }, [{ name: speaker.name, file: timbres.get(speaker.id)! }]), '92', 'video',visualReferences,shot.videoPrompt,[shot.narration])
   }
 
   await runtimeRequest('/activate', { stage: 'idle' }, context.signal)

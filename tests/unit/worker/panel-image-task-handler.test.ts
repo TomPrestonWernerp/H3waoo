@@ -31,12 +31,14 @@ const localChat = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/llm/local-completion', () => ({ localChatCompletion: localChat }))
 vi.mock('@/lib/cos', () => ({getSignedUrl:(key:string)=>`/api/files/${key}`}))
 
-const inspectionBoundary=vi.hoisted(()=>({inspect:vi.fn(),record:vi.fn()}))
+const inspectionBoundary=vi.hoisted(()=>({inspect:vi.fn(),record:vi.fn(),review:vi.fn()}))
+vi.mock('@/lib/local-production/candidate-review',()=>({recordCandidateReview:inspectionBoundary.review}))
 vi.mock('@/lib/local-production/visual-quality',async original=>({...await original<typeof import('@/lib/local-production/visual-quality')>(),inspectLocalMedia:inspectionBoundary.inspect}))
 vi.mock('@/lib/local-production/accepted-media',()=>({recordAcceptedMedia:inspectionBoundary.record}))
 
 const outboundMock = vi.hoisted(() => ({
   normalizeReferenceImagesForGeneration: vi.fn(async () => ['normalized-ref-1']),
+  normalizeToBase64ForGeneration: vi.fn(async (source:string) => `base64:${source}`),
 }))
 
 vi.mock('@/lib/prisma', () => ({ prisma: prismaMock }))
@@ -128,28 +130,69 @@ describe('worker panel-image-task-handler behavior', () => {
     sharedMock.resolveNovelData.mockResolvedValueOnce(project as unknown as Awaited<ReturnType<typeof sharedMock.resolveNovelData>>)
     localChat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'Wide shot of the six distinct students',lighting:'Natural cinematic light',subjects:names.map((_,i)=>({id:`CHARACTER_${i+1}`,pose:'standing beside the desk'}))})}}]})
     await handlePanelImageTask(buildJob({candidateCount:2}))
-    expect(outboundMock.normalizeReferenceImagesForGeneration.mock.calls[0][0]).toEqual(['clean:/api/files/images/room.png',...names.map((_,i)=>`clean:/api/files/images/${i}.png`)])
+    expect(outboundMock.normalizeToBase64ForGeneration.mock.calls.map(call=>call[0])).toEqual(['clean:/api/files/images/room.png',...names.map((_,i)=>`clean:/api/files/images/${i}.png`)])
     const generation=utilsMock.resolveImageSourceFromGeneration.mock.calls[0][1]
     expect(generation.prompt).toContain('Visible cast: exactly 6 people')
     expect(generation.prompt).toContain('Image 7 defines ONE person, 己')
     expect(generation.options.aspectRatio).toBe('16:9')
+    expect(generation.options.referenceImages).toEqual(['base64:clean:/api/files/images/room.png',...names.map((_,i)=>`base64:clean:/api/files/images/${i}.png`)])
     expect(inspectionBoundary.inspect.mock.calls[0][0].references.map((item:{name:string})=>item.name)).toEqual(['寝室',...names])
     expect(inspectionBoundary.record.mock.calls.map(call=>call[0])).toEqual(['cos/panel-candidate-1.png','cos/panel-candidate-2.png'])
     expect(utilsMock.resolveImageSourceFromGeneration.mock.calls.map(call=>call[1].options.candidateIndex)).toEqual([0,3])
   })
 
-  it('local image fails physical inspection -> retries with feedback, publishes nothing and preserves the current frame', async () => {
+  it('local image fails physical inspection -> returns real previews and a side/back option, preserves confirmed image and never labels the previews AI-approved', async () => {
     utilsMock.getProjectModels.mockResolvedValueOnce({storyboardModel:'local::flux2-klein-4b',artStyle:'realistic'})
-    prismaMock.novelPromotionPanel.findUnique.mockResolvedValueOnce({id:'panel-1',storyboardId:'b1',panelIndex:0,characters:'[]',location:null,description:'an empty room',srtSegment:'',shotType:'wide',sketchImageUrl:null,imageUrl:'images/confirmed.png'})
-    sharedMock.resolveNovelData.mockResolvedValueOnce({videoRatio:'16:9',characters:[],locations:[]})
-    localChat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'A wide shot of the empty room from a fixed camera',lighting:'natural light',subjects:[]})}}]})
+    prismaMock.novelPromotionPanel.findUnique.mockResolvedValueOnce({id:'panel-1',storyboardId:'b1',panelIndex:0,characters:'["A"]',location:null,description:'A person standing on a terrace',srtSegment:'',shotType:'wide',sketchImageUrl:null,imageUrl:'images/confirmed.png'})
+    sharedMock.resolveNovelData.mockResolvedValueOnce({videoRatio:'16:9',characters:[{name:'A',appearances:[{appearanceIndex:0,imageUrl:'images/a.png',imageUrls:'["images/a.png"]',selectedIndex:0}]}],locations:[]} as unknown as Awaited<ReturnType<typeof sharedMock.resolveNovelData>>)
+    localChat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'A wide shot of the terrace from a fixed camera',lighting:'natural light',subjects:[{id:'CHARACTER_1',pose:'standing on the terrace'}]})}}]})
     inspectionBoundary.inspect.mockResolvedValue({version:1,accepted:false,reports:[{issues:['悬空的人体'],identity_checks:[],correction:'Remove the floating human body'}]})
     utilsMock.resolveImageSourceFromGeneration.mockReset().mockResolvedValue('data:image/png;base64,cG5n')
-    await expect(handlePanelImageTask(buildJob({}))).rejects.toThrow('自检连续三次未通过')
+    const result=await handlePanelImageTask(buildJob({}))
+    expect(result).toMatchObject({panelId:'panel-1',candidateCount:2,imageUrl:null,reviewRequired:true})
     expect(utilsMock.resolveImageSourceFromGeneration.mock.calls[1][1].prompt).toContain('Remove the floating human body')
-    expect(utilsMock.uploadImageSourceToCos.mock.calls).toEqual([])
-    expect(prismaMock.novelPromotionPanel.update.mock.calls).toEqual([])
+    expect(utilsMock.resolveImageSourceFromGeneration.mock.calls[1][1].prompt).toContain('Alternate side/back-view composition')
+    expect(prismaMock.novelPromotionPanel.update.mock.calls.map(call=>call[0].data)).toEqual([{candidateImages:'["cos/panel-candidate-1.png"]'},{candidateImages:'["cos/panel-candidate-1.png","cos/panel-candidate-2.png"]'}])
+    expect(inspectionBoundary.review.mock.calls.filter(call=>call[1]).map(call=>[call[0],call[1].accepted,call[3]])).toEqual([['cos/panel-candidate-1.png',false,'original'],['cos/panel-candidate-2.png',false,'back-view']])
     expect(inspectionBoundary.record.mock.calls).toEqual([])
+  })
+
+  it('two local actors sharing one source URL -> retains both positional identities instead of deduplicating the portrait', async () => {
+    utilsMock.getProjectModels.mockResolvedValueOnce({storyboardModel:'local::flux2-klein-4b',artStyle:'realistic'})
+    prismaMock.novelPromotionPanel.findUnique.mockResolvedValueOnce({id:'panel-1',characters:'["A","B"]',location:null,description:'Two people outdoors in daylight',srtSegment:'Two people',imageUrl:null})
+    sharedMock.resolveNovelData.mockResolvedValueOnce({videoRatio:'16:9',locations:[],characters:['A','B'].map(name=>({name,appearances:[{appearanceIndex:0,changeReason:'initial',imageUrl:'images/shared.png',imageUrls:'["images/shared.png"]',selectedIndex:0}]}))} as unknown as Awaited<ReturnType<typeof sharedMock.resolveNovelData>>)
+    localChat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'Two people outdoors',lighting:'Bright daylight',subjects:[{id:'CHARACTER_1',pose:'Standing on the left'},{id:'CHARACTER_2',pose:'Standing on the right'}]})}}]})
+    await handlePanelImageTask(buildJob({}))
+    expect(utilsMock.resolveImageSourceFromGeneration.mock.calls[0][1].options.referenceImages).toEqual(['base64:clean:/api/files/images/shared.png','base64:clean:/api/files/images/shared.png'])
+    expect(inspectionBoundary.inspect.mock.calls[0][0].references.map((item:{name:string})=>item.name)).toEqual(['A','B'])
+    expect(outboundMock.normalizeReferenceImagesForGeneration.mock.calls).toEqual([])
+  })
+
+  it('local inspector is slow then unavailable -> publishes the real candidate before inspection and retains it with a warning',async()=>{
+    utilsMock.getProjectModels.mockResolvedValueOnce({storyboardModel:'local::flux2-klein-4b',artStyle:'realistic'})
+    prismaMock.novelPromotionPanel.findUnique.mockResolvedValueOnce({id:'panel-1',characters:'[]',location:null,description:'An empty terrace',shotType:'wide',sketchImageUrl:null,imageUrl:null})
+    sharedMock.resolveNovelData.mockResolvedValueOnce({videoRatio:'16:9',characters:[],locations:[]})
+    localChat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'Wide shot',lighting:'Daylight',subjects:[]})}}]})
+    inspectionBoundary.inspect.mockImplementationOnce(async()=>{
+      expect(prismaMock.novelPromotionPanel.update.mock.calls[0][0].data).toEqual({candidateImages:'["cos/panel-candidate-1.png"]'})
+      expect(inspectionBoundary.review.mock.calls[0].slice(0,2)).toEqual(['cos/panel-candidate-1.png',undefined])
+      throw new Error('Visual inspection unavailable')
+    })
+    const result=await handlePanelImageTask(buildJob({}))
+    expect(result).toMatchObject({candidateCount:1,imageUrl:null,reviewRequired:true,qualityWarnings:['自动自检未完成，候选图已保留供人工检查']})
+    expect(prismaMock.novelPromotionPanel.update.mock.calls[0][0].data).toEqual({candidateImages:'["cos/panel-candidate-1.png"]'})
+    expect(inspectionBoundary.review.mock.calls[0].slice(0,2)).toEqual(['cos/panel-candidate-1.png',undefined])
+    expect(inspectionBoundary.record.mock.calls).toEqual([])
+  })
+
+  it('local bound portrait cannot normalize -> stops before generation so the next actor cannot receive its identity slot', async () => {
+    utilsMock.getProjectModels.mockResolvedValueOnce({storyboardModel:'local::flux2-klein-4b',artStyle:'realistic'})
+    prismaMock.novelPromotionPanel.findUnique.mockResolvedValueOnce({id:'panel-1',characters:'["A"]',location:null,description:'One person',imageUrl:null})
+    sharedMock.resolveNovelData.mockResolvedValueOnce({videoRatio:'16:9',locations:[],characters:[{name:'A',appearances:[{appearanceIndex:0,changeReason:'initial',imageUrl:'images/broken.png',imageUrls:'["images/broken.png"]',selectedIndex:0}]}]} as unknown as Awaited<ReturnType<typeof sharedMock.resolveNovelData>>)
+    outboundMock.normalizeToBase64ForGeneration.mockRejectedValueOnce(new Error('Portrait decoding failed'))
+    await expect(handlePanelImageTask(buildJob({}))).rejects.toThrow('Portrait decoding failed')
+    expect(utilsMock.resolveImageSourceFromGeneration.mock.calls).toEqual([])
+    expect(prismaMock.novelPromotionPanel.update.mock.calls).toEqual([])
   })
 
   it('missing panelId -> explicit error', async () => {

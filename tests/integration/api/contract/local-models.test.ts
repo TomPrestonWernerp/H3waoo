@@ -21,7 +21,7 @@ describe('local models in existing settings routes', () => {
     boundary.http.mockImplementation(async (url: string) => {
       const route = new URL(url).pathname
       const nodes = ['UNETLoader','CLIPLoader','VAELoader','EmptyFlux2LatentImage','Flux2Scheduler','ReferenceLatent','SamplerCustomAdvanced','SaveImage','MiniMaxH3ReferenceToVideo']
-      const payload = route === '/models' ? { models: ['qwen3-8b-q4','qwen3-tts-0.6b'] } : route === '/object_info' ? Object.fromEntries(nodes.map((name) => [name, {}])) : route.endsWith('diffusion_models') ? ['flux-2-klein-base-4b.safetensors', 'minimax_h3_ref2va_pruned_int8_convrot.safetensors'] : route.endsWith('text_encoders') ? ['qwen_3_4b_fp4_flux2.safetensors'] : route.endsWith('vae') ? ['flux2-vae.safetensors'] : []
+      const payload = route === '/models' ? { models: ['qwen3-8b-q4','qwen3-tts-0.6b','whisper-large-v3-turbo'] } : route === '/object_info' ? Object.fromEntries(nodes.map((name) => [name, {}])) : route.endsWith('diffusion_models') ? ['flux-2-klein-base-4b.safetensors', 'minimax_h3_ref2va_pruned_int8_convrot.safetensors'] : route.endsWith('text_encoders') ? ['qwen_3_4b_fp4_flux2.safetensors'] : route.endsWith('vae') ? ['flux2-vae.safetensors'] : []
       return new Response(JSON.stringify(payload))
     })
   })

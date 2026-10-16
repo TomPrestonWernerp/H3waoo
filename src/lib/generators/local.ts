@@ -11,6 +11,9 @@ import { runComfy, stageReference, loadH3Graph } from '@/lib/local-production/co
 import { withLocalGpu } from '@/lib/local-production/gpu-lock'
 import { runtimeRequest, withRuntimeRelease } from '@/lib/local-production/runtime'
 import { imageGraph, h3Graph } from '@/lib/local-production/workflows'
+import { enhanceH3Graph, h3Profile } from '@/lib/local-production/h3-enhancement'
+import { continuitySubjectsSchema, refineCharacters } from '@/lib/local-production/regional-refinement'
+import { inspectSpeech } from '@/lib/local-production/speech-quality'
 import type { ComfyExecution, ComfyGraph, LocalContext, LocalShot } from '@/lib/local-production/types'
 import type { ImageGenerator, VideoGenerator, GenerateOptions, ImageGenerateParams, VideoGenerateParams } from './base'
 import { nativeAudioSchema, type NativeVoiceReference } from '@/lib/local-production/native-audio'
@@ -24,7 +27,8 @@ function dimensions(graph: ComfyGraph, width: number, height: number): ComfyGrap
   return graph
 }
 function size(kind: 'image' | 'video', options: GenerateOptions = {}): [number, number] {
-  if (options.resolution && options.resolution !== 'local-quality') throw new Error('本地工作流仅支持 local-quality 质量档')
+  if (kind === 'video') h3Profile(options.resolution)
+  else if (options.resolution && options.resolution !== 'local-quality') throw new Error('本地图片工作流仅支持 local-quality 质量档')
   const ratios: Record<string, [number, number]> = { '16:9': [960, 544], '9:16': [544, 960], '1:1': [704, 704], '4:3': [832, 624], '3:4': [624, 832] }
   // Character sheets and reference edits request 3:2. Flux dimensions must
   // reach both the latent and its scheduler; keep this separate from H3 sizes.
@@ -96,12 +100,20 @@ export class LocalImageGenerator implements ImageGenerator {
   async generate(params: ImageGenerateParams) {
     const [width, height] = size('image', params.options)
     return localInvocation('image', params, async (directory, context) => {
-      const output = await generatedFile(directory, context, 'image', async () => {
+      let output = await generatedFile(directory, context, 'image', async () => {
         const refs = await Promise.all((params.referenceImages || []).map((source, index) => stageImage(source, directory, index)))
         const layout = params.options?.layoutReferenceIndex
         if (layout !== undefined && typeof layout !== 'number') throw new Error('场景布局参考索引必须是数字')
         return dimensions(imageGraph(params.prompt, refs, generationSeed(directory,params.options), 'quality', layout), width, height)
       })
+      if(params.options?.continuitySubjects !== undefined){
+        const people=continuitySubjectsSchema.parse(params.options.continuitySubjects)
+        const references=params.referenceImages || []
+        if(people.some(person=>person.referenceIndex>=references.length)) throw new Error('Character reference index is outside the supplied reference list')
+        const staged=await Promise.all(people.map(async person=>({name:person.name,reference:await stageImage(references[person.referenceIndex],directory,person.referenceIndex)})))
+        if(staged.length) output=await refineCharacters({base:output,directory,people:staged,prompt:params.prompt,seed:generationSeed(directory,params.options),context,
+          generate:(stepDirectory,graph)=>generatedFile(stepDirectory,context,'image',graph)})
+      }
       return { success: true, imageBase64: (await readFile(output)).toString('base64') }
     })
   }
@@ -115,10 +127,16 @@ export class LocalVideoGenerator implements VideoGenerator {
     if (params.options?.fps && params.options.fps !== 24) throw new Error('本地 H3 工作流使用 24 fps')
     if (params.options?.lastFrameImageUrl) throw new Error('本地 H3 工作流暂未适配首尾帧；请使用普通参考图模式')
     if (params.options?.generateAudio === false) throw new Error('本地 Ref2VA 工作流输出原生音频；可在 AI 剪辑中静音原声')
-    return localInvocation('video', params, async (directory, context) => {
-      const output = await generatedFile(directory, context, 'video', async () => {
+    const audio = nativeAudioSchema.parse(params.options?.nativeAudio ?? { speakers: [], lines: [] })
+    return localInvocation('video', { ...params, speechGateVersion: 1 }, async (directory, context) => {
+      let output=''
+      let accepted=false
+      let speechFeedback=''
+      for(let attempt=0;attempt<2;attempt++){
+      const take=path.join(directory,`take-${attempt}`)
+      await mkdir(take,{recursive:true})
+      output = await generatedFile(take, context, 'video', async () => {
         const image = await stageImage(params.imageUrl, directory, 0)
-        const audio = nativeAudioSchema.parse(params.options?.nativeAudio ?? { speakers: [], lines: [] })
         const voices: NativeVoiceReference[] = []
         for (const speaker of audio.speakers) {
           if (!speaker.referenceAudioUrl) continue
@@ -128,11 +146,23 @@ export class LocalVideoGenerator implements VideoGenerator {
           await runtimeRequest('/prepare-audio', { source, destination }, context.signal)
           voices.push({ name: speaker.name, file: await stageReference(destination) })
         }
-        const shot: LocalShot = { id: 'shot', description: params.prompt || '', videoPrompt: params.prompt || '', imagePrompt: '', narration: '', characterIds: [], locationId: '', speakerId: '', duration }
-        return dimensions(h3Graph(await loadH3Graph(), shot, [image], undefined, duration, 'quality', generationSeed(directory,params.options), audio, voices), width, height)
+        for(const key of ['shotType','cameraMove','photographyRules','actingNotes'])if(params.options?.[key]!==undefined&&typeof params.options[key]!=='string')throw new Error(`Invalid local shot control: ${key}`)
+        const shot: LocalShot = { id: 'shot', description: params.prompt || '', videoPrompt: `${params.prompt || ''}\n${speechFeedback}`, imagePrompt: '', narration: '', characterIds: [], locationId: '', speakerId: '', duration,
+          shotType:params.options?.shotType as string|undefined,cameraMove:params.options?.cameraMove as string|undefined,
+          photographyRules:params.options?.photographyRules as string|undefined,actingNotes:params.options?.actingNotes as string|undefined }
+        const graph = dimensions(h3Graph(await loadH3Graph(), shot, [image], undefined, duration, 'quality', (generationSeed(directory,params.options)+attempt)%4294967296, audio, voices), width, height)
+        return enhanceH3Graph(graph, h3Profile(params.options?.resolution))
       })
+      const report=await inspectSpeech(output,audio.lines.map(line=>line.text),context.signal)
+      await writeFile(path.join(take,'speech-inspection.json'),JSON.stringify(report,null,2))
+      if(report.accepted){accepted=true;break}
+      speechFeedback='The previous take contained incorrect or unrequested speech. Speak ONLY the exact dialogue inside the <d> tags, in order, without extra words, repeats or translation. Outside those lines keep lips closed and generate only environmental sounds.'
+      }
+      if(!accepted)throw new Error('语音自检两次未通过：人物增词、漏词或语音不清晰，未发布该视频。请查看 speech-inspection.json 并缩短或拆分对白。')
+      const probe=await runtimeRequest<{duration:number;hasVideo:boolean;hasAudio:boolean}>('/probe-media',{source:output},context.signal)
+      if(!probe.hasVideo||!probe.hasAudio||!Number.isFinite(probe.duration)||probe.duration<=0)throw new Error('H3 视频媒体轨或实际时长无效')
       const key = await uploadToCOS(await readFile(output), `video/local-model/${path.basename(path.dirname(directory))}/${path.basename(directory)}.mp4`)
-      return { success: true, videoUrl: `http://127.0.0.1:${process.env.PORT || '3000'}${getSignedUrl(key)}` }
+      return { success: true, videoUrl: `http://127.0.0.1:${process.env.PORT || '3000'}${getSignedUrl(key)}`,duration:probe.duration }
     })
   }
 }

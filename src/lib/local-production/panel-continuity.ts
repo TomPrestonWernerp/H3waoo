@@ -6,7 +6,7 @@ import { stripLabelBar } from '@/lib/workers/utils'
 import { findCharacterByName, parseImageUrls, parsePanelCharacterReferences, resolveNovelData } from '@/lib/workers/handlers/image-task-handler-shared'
 
 type Project = Awaited<ReturnType<typeof resolveNovelData>>
-type Panel = { characters: string | null; location: string | null; description: string | null; srtSegment: string | null; shotType: string | null; sketchImageUrl: string | null }
+type Panel = { characters: string | null; location: string | null; description: string | null; srtSegment: string | null; shotType: string | null; sketchImageUrl: string | null;photographyRules?:string|null;actingNotes?:string|null }
 export interface PanelReference { url: string; role: 'scene' | 'character' | 'composition' | 'continuity'; name: string; description: string; characterSheet?: boolean }
 
 export async function preparePanelReference(reference: PanelReference): Promise<string> {
@@ -59,7 +59,7 @@ export function composePanelPrompt(frame: string, references: PanelReference[], 
     : item.role === 'character' ? `Image ${index + 1} defines ONE person, ${item.name}. Preserve face, age, hair, build and clothing. Multiple views on this sheet are the SAME person; show them ONCE, in the scene, not in a sheet.`
       : item.role === 'continuity' ? `Image ${index + 1} is the preceding frame in this same scene. Keep its established identities, clothing, lighting, room structure, materials and color style. Change only the specified pose and camera view; do not invent a new setting. Canonical character references take priority for identity.`
         : `Image ${index + 1} guides composition only; do not copy its people or style.`)
-  return `Create one cinematic frame using the reference images.\n${bindings.join('\n')}\nVisible cast: exactly ${people.length} people, ${people.map((person) => person.name).join(', ') || 'none'}. Never duplicate, merge, swap or add people.\nFrame: ${frame}\nVisual style throughout this project: ${style}.\nOne camera view, one moment. No collage, inset, mirror duplicates, character sheet, captions, labels, watermark or text. Invisible events outside a closed door must stay invisible.`
+  return `Create one cinematic frame using the reference images.\n${bindings.join('\n')}\nVisible cast: exactly ${people.length} people, ${people.map((person) => person.name).join(', ') || 'none'}. Never duplicate, merge, swap or add people.\nFrame: ${frame}\nVisual style throughout this project: ${style}.\nOne camera view, one moment. No collage, inset, mirror duplicates, character sheet, captions, labels, watermark or text. Respect visibility, occlusion, physical support and spatial continuity.`
 }
 
 export async function localPanelPrompt(panel: Panel, references: PanelReference[], artStyle: string | null, customStyle?: string | null): Promise<string> {

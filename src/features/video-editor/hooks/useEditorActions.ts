@@ -18,6 +18,7 @@ interface PanelData {
     videoUrl?: string
     description?: string
     duration?: number
+    videoGenerationMode?: string | null
 }
 
 /**
@@ -42,7 +43,7 @@ export function createProjectFromPanels(
             src: panel.videoUrl!,
             durationInFrames: Math.round(panel.duration * 24),
             attachment: {
-                audio: matchedVoice?.audioUrl ? {
+                audio: panel.videoGenerationMode !== 'native-audio' && matchedVoice?.audioUrl ? {
                     src: matchedVoice.audioUrl,
                     volume: 1,
                     voiceLineId: matchedVoice.id

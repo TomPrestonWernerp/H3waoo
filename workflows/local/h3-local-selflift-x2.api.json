@@ -1,0 +1,254 @@
+{
+  "92": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "130",
+        0
+      ],
+      "filename_prefix": "waoowaoo/videos/20261018",
+      "format": "mp4",
+      "codec": "h264"
+    }
+  },
+  "119": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+    }
+  },
+  "120": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    }
+  },
+  "121": {
+    "class_type": "VAEDecodeAudio",
+    "inputs": {
+      "samples": [
+        "125",
+        0
+      ],
+      "vae": [
+        "120",
+        0
+      ]
+    }
+  },
+  "122": {
+    "class_type": "WaooH3VAEDecode",
+    "inputs": {
+      "samples": [
+        "125",
+        0
+      ],
+      "vae": [
+        "h3-x2-vae",
+        0
+      ],
+      "tile_size": 256,
+      "tile_overlap": 64
+    }
+  },
+  "123": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "124": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "127",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": 25,
+      "denoise": 1
+    }
+  },
+  "125": {
+    "class_type": "SelfLiftH3Sampler",
+    "inputs": {
+      "model": [
+        "127",
+        0
+      ],
+      "positive": [
+        "136",
+        0
+      ],
+      "negative": [
+        "h3-negative",
+        0
+      ],
+      "vae": [
+        "119",
+        0
+      ],
+      "latent_image": [
+        "136",
+        1
+      ],
+      "sampler": [
+        "123",
+        0
+      ],
+      "sigmas": [
+        "124",
+        0
+      ],
+      "seed": 20261018,
+      "cfg": 1,
+      "transition_step": 18,
+      "lowres_scale": 0.5,
+      "rho": 0,
+      "w_min": 1,
+      "w_max": 1,
+      "upscaler_model": "h3_upscaler_lms_v0.1.safetensors",
+      "highres_tiling": false,
+      "upscaler_unload": true
+    }
+  },
+  "126": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "127",
+        0
+      ],
+      "conditioning": [
+        "136",
+        0
+      ]
+    }
+  },
+  "127": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "128": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "type": "minimax",
+      "device": "default"
+    }
+  },
+  "129": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 20261018
+    }
+  },
+  "130": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "122",
+        0
+      ],
+      "fps": 24,
+      "audio": [
+        "speech-check",
+        0
+      ],
+      "bit_depth": 8
+    }
+  },
+  "136": {
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "inputs": {
+      "clip": [
+        "128",
+        0
+      ],
+      "vae": [
+        "119",
+        0
+      ],
+      "audio_vae": [
+        "120",
+        0
+      ],
+      "prompt": [
+        "dialogue-prompt",
+        0
+      ],
+      "width": 960,
+      "height": 544,
+      "length": 120,
+      "ref_image_size": "match",
+      "ref_images.ref_image_0": [
+        "200",
+        0
+      ]
+    }
+  },
+  "145": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "127",
+        0
+      ],
+      "lora_name": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": 1
+    }
+  },
+  "200": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "replace-with-your-approved-frame.png"
+    }
+  },
+  "h3-negative": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": [
+        "136",
+        0
+      ]
+    }
+  },
+  "h3-x2-vae": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "MiniMax-H3-X2-Detail-v1.safetensors"
+    }
+  },
+  "dialogue-text": {
+    "class_type": "PrimitiveStringMultiline",
+    "inputs": {
+      "value": "别出声。"
+    }
+  },
+  "dialogue-prompt": {
+    "class_type": "WaooH3DialoguePrompt",
+    "inputs": {
+      "template": "subject_definitions:\n<Picture 1> defines the opening frame, including the complete cast, their identities, costumes, positions, environment and visual style. Begin from this frame.\n<Subject 1> is the character named the person, identifiable in the supplied shot image.\n\n\nsummary:\n[reference generation] A single continuous film shot: One person in the established scene from Picture 1.\n\nretention_analysis:\nPreserve the character faces, hairstyles, proportions, costumes and scene from the supplied pictures.\n\n\ndetailed_description:\n[Shot 1] The person remains in the same position and speaks quietly. Fixed camera. Preserve the exact face, costume, physical scale, lighting and scene layout.\n<Subject 1> (S1) says in a natural, stable character voice, <d>[Chinese] __WAOO_DIALOGUE__</d>\nGenerate natural synchronized speech and mouth movements only for the specified dialogue. Do not speak the voice sample original words or add extra dialogue. No cuts, text, subtitles or logos.\n\noverall_soundscape:\nNatural environmental sound and physical sound effects appropriate to the scene, balanced below the dialogue.\n\nnon_diegetic_music:\nNone.",
+      "dialogue": [
+        "dialogue-text",
+        0
+      ]
+    }
+  },
+  "speech-check": {
+    "class_type": "WaooH3SpeechCheck",
+    "inputs": {
+      "audio": [
+        "121",
+        0
+      ],
+      "expected_text": [
+        "dialogue-text",
+        0
+      ]
+    }
+  }
+}

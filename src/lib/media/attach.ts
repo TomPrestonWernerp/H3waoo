@@ -1,6 +1,7 @@
 import { decodeImageUrlsFromDb } from '@/lib/contracts/image-urls-contract'
 import { resolveMediaRef, resolveMediaRefFromLegacyValue } from './service'
 import type { MediaRef } from './types'
+import {readCandidateReview,type CandidateReviewSummary} from '@/lib/local-production/candidate-review'
 
 function parseStringArray(value: unknown): string[] {
   if (!value) return []
@@ -99,13 +100,17 @@ async function attachMediaFieldsToPanel<T extends Record<string, unknown>>(panel
 
   const candidateRaw = parseStringArray(panel.candidateImages)
   const candidateMediaUrls: string[] = []
+  const candidateReviews:Record<string,CandidateReviewSummary>={}
   for (const candidate of candidateRaw) {
     if (candidate.startsWith('PENDING:')) {
       candidateMediaUrls.push(candidate)
       continue
     }
     const media = await resolveMediaRefFromLegacyValue(candidate)
-    candidateMediaUrls.push(media?.url || candidate)
+    const url=media?.url || candidate
+    candidateMediaUrls.push(url)
+    const review=await readCandidateReview(candidate)
+    if(review)candidateReviews[url]=review.summary
   }
 
   return {
@@ -122,6 +127,7 @@ async function attachMediaFieldsToPanel<T extends Record<string, unknown>>(panel
     sketchImageUrl: sketchImageMedia?.url || panel.sketchImageUrl || null,
     previousImageUrl: previousImageMedia?.url || panel.previousImageUrl || null,
     candidateImages: candidateRaw.length > 0 ? JSON.stringify(candidateMediaUrls) : panel.candidateImages,
+    candidateReviews,
   }
 }
 

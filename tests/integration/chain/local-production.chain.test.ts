@@ -25,6 +25,7 @@ beforeEach(async () => {
     if(url.protocol==='data:')return new Response(Buffer.from(String(input).split(',')[1],'base64'))
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
     if (url.port === '8190') {
+      if(url.pathname==='/audio-check')return Response.json({accepted:true,expectedText:(body.expected_lines as string[]).join(''),transcript:(body.expected_lines as string[]).join(''),editDistance:0,characterErrorRate:0,speechSeconds:2,uncertain:false,reason:'exact match'})
       if(url.pathname==='/visual-check'){
         const names=body.expected_names as string[]
         return Response.json({version:1,accepted:true,reports:[{visible_count:names.length,accepted:true,identity_checks:names.map(name=>({name,status:'pass',reason:'matching reference'})),scene:'pass',style:'pass',physics:'pass',continuity:'pass',issues:[],correction:''}]})

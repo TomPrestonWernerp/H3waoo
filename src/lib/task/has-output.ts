@@ -98,10 +98,11 @@ export async function hasPanelImageOutput(panelId: string | null | undefined) {
     select: {
       imageUrl: true,
       imageMediaId: true,
+      candidateImages: true,
     },
   })
   if (!panel) return false
-  return isNonEmptyString(panel.imageUrl) || !!panel.imageMediaId
+  return isNonEmptyString(panel.imageUrl) || !!panel.imageMediaId || parseJsonStringArray(panel.candidateImages).some(url=>!url.startsWith('PENDING:'))
 }
 
 export async function hasPanelVideoOutput(panelId: string | null | undefined) {

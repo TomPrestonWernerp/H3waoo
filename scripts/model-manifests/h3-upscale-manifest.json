@@ -1,0 +1,20 @@
+{
+  "models": [
+    {
+      "path": "D:/MinMaxH3/models/vae/MiniMax-H3-X2-Detail-v1.safetensors",
+      "size": 5246877148,
+      "lfs": {
+        "oid": "2296840f4acedcaa976688e7d7b97f7bf570b136e400385d3f46224011897aac"
+      },
+      "url": "https://huggingface.co/speach1sdef178/MiniMax-H3-X2-Detail-VAE/resolve/af8c92d267c6849fec5032c35a65d5766737b338/MiniMax-H3-X2-Detail-v1.safetensors?download=true"
+    },
+    {
+      "path": "D:/MinMaxH3/models/latent_upscale_models/h3_upscaler_lms_v0.1.safetensors",
+      "size": 690593048,
+      "lfs": {
+        "oid": "40d4228227146245ef2b65480b647c50222465ca125de5880f192e3259e40d59"
+      },
+      "url": "https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/e095edae3f4c69e18b4f27ed9e541078c87a8d98/latent_upscaler/h3_upscaler_lms_v0.1.safetensors?download=true"
+    }
+  ]
+}

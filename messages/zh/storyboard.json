@@ -126,6 +126,9 @@
         "noShotType": "未设置镜头"
     },
     "image": {
+        "previewOnly": "待确认预览",
+        "reviewIssues": "自检提示",
+        "backViewVariant": "侧背面备选",
         "generating": "生成中...",
         "regenerate": "重新生成",
         "edit": "编辑",

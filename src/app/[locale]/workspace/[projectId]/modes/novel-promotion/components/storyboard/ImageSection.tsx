@@ -8,10 +8,12 @@ import { resolveTaskPresentationState } from '@/lib/task/presentation'
 import ImageSectionCandidateMode from './ImageSectionCandidateMode'
 import ImageSectionActionButtons from './ImageSectionActionButtons'
 import { AppIcon } from '@/components/ui/icons'
+import type {CandidateReviewSummary} from '@/lib/local-production/candidate-review'
 
 interface PanelCandidateData {
   candidates: string[]
   selectedIndex: number
+  reviews?:Record<string,CandidateReviewSummary>
 }
 
 interface ImageSectionProps {
@@ -139,7 +141,7 @@ export default function ImageSection({
         renderLoadingState('process', imageUrl)
       ) : isModifying ? (
         renderLoadingState('modify', imageUrl)
-      ) : isSubmittingPanelImageTask ? (
+      ) : isSubmittingPanelImageTask && !hasValidCandidates ? (
         renderLoadingState('regenerate', imageUrl)
       ) : candidateData ? (
         hasValidCandidates ? (
@@ -147,6 +149,7 @@ export default function ImageSection({
             panelId={panelId}
             imageUrl={imageUrl}
             candidateData={candidateData}
+            isGenerating={isSubmittingPanelImageTask}
             onSelectCandidateIndex={onSelectCandidateIndex}
             onConfirmCandidate={onConfirmCandidate}
             onCancelCandidate={onCancelCandidate}

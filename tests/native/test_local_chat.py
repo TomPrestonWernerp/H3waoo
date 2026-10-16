@@ -1,13 +1,28 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'runtime'))
 import local_runtime as runtime
 
 
 class LocalChatTests(unittest.TestCase):
+    def test_vision_grounding_sets_minimum_image_tokens_not_only_the_maximum(self):
+        process=MagicMock()
+        process.poll.return_value=None
+        original=runtime.LLAMA
+        runtime.LLAMA=None
+        try:
+            with patch.object(runtime,'activate'),patch.object(runtime,'checked_path',side_effect=lambda value:Path(value)),patch.object(runtime.subprocess,'Popen',return_value=process) as launch,patch.object(runtime,'request_json',return_value={'status':'ok'}):
+                runtime.start_llama('vision')
+            arguments=launch.call_args.args[0]
+            self.assertEqual(arguments[arguments.index('--image-min-tokens')+1],'1024')
+            self.assertEqual(arguments[arguments.index('--image-max-tokens')+1],'1024')
+            self.assertEqual(arguments[arguments.index('--mmproj')+1],str(runtime.MODELS/'vision'/runtime.VISION_PROJECTOR))
+        finally:
+            runtime.LLAMA=original
+
     def completion(self):
         return {'choices': [{'finish_reason': 'stop', 'message': {'content': '{"camera":"Wide shot"}'}}]}
 

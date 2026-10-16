@@ -109,7 +109,7 @@ async function generateVideoForPanel(
   modelId: string,
   projectVideoRatio: string | null | undefined,
   generationOptions: VideoOptionMap,
-): Promise<{ cosKey: string; generationMode: VideoGenerationMode }> {
+): Promise<{ cosKey: string; generationMode: VideoGenerationMode; duration?: number }> {
   if (!panel.imageUrl) {
     throw new Error(`Panel ${panel.id} has no imageUrl`)
   }
@@ -177,6 +177,10 @@ async function generateVideoForPanel(
       ...generationOptions,
       generationMode,
       ...(nativeAudio ? { nativeAudio } : {}),
+      ...(nativeAudio && panel.shotType ? {shotType:panel.shotType}:{}),
+      ...(nativeAudio && panel.cameraMove ? {cameraMove:panel.cameraMove}:{}),
+      ...(nativeAudio && panel.photographyRules ? {photographyRules:panel.photographyRules}:{}),
+      ...(nativeAudio && panel.actingNotes ? {actingNotes:panel.actingNotes}:{}),
       ...(typeof requestedGenerateAudio === 'boolean' ? { generateAudio: requestedGenerateAudio } : {}),
       ...(lastFrameImageBase64 ? { lastFrameImageUrl: lastFrameImageBase64 } : {}),
     },
@@ -214,9 +218,10 @@ async function generateVideoForPanel(
     }
   }
 
+  if(nativeAudio && (typeof generatedVideo.duration!=='number'||!Number.isFinite(generatedVideo.duration)||generatedVideo.duration<=0))throw new Error('本地视频缺少实际解码时长，未写入成片')
   const cosKey = await uploadVideoSourceToCos(videoSource, 'panel-video', panel.id, downloadHeaders)
   if(inspection)await recordAcceptedMedia(cosKey,inspection)
-  return { cosKey, generationMode: nativeAudio ? 'native-audio' : generationMode }
+  return { cosKey, generationMode: nativeAudio ? 'native-audio' : generationMode,duration:generatedVideo.duration }
 }
 
 async function handleVideoPanelTask(job: Job<TaskJobData>) {
@@ -235,7 +240,7 @@ async function handleVideoPanelTask(job: Job<TaskJobData>) {
     panelId: panel.id,
   })
 
-  const { cosKey, generationMode } = await generateVideoForPanel(
+  const { cosKey, generationMode,duration } = await generateVideoForPanel(
     job,
     panel,
     payload,
@@ -250,6 +255,7 @@ async function handleVideoPanelTask(job: Job<TaskJobData>) {
     data: {
       videoUrl: cosKey,
       videoGenerationMode: generationMode,
+      ...(duration!==undefined?{duration}:{}),
     },
   })
 

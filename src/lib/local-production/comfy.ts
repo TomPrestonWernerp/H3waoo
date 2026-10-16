@@ -4,6 +4,7 @@ import path from 'node:path'
 import { localConfig } from './config'
 import type { ComfyExecution, ComfyGraph, LocalContext } from './types'
 import { fetchLocal } from './transport'
+import { stopOwnComfyExecution } from './comfy-cleanup'
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid ComfyUI response')
@@ -41,6 +42,7 @@ export async function runComfy(input: {
     if (history && object(object(history).status).status_str === 'error') retained = undefined
   }
   const execution = retained || { promptId: randomUUID(), outputNode: input.outputNode, kind: input.kind, taskId: context.taskId }
+  try {
   if (!retained) {
     // Persist the client-generated ID before submitting: a dropped HTTP response must not create a second job.
     await input.saveExecution(execution)
@@ -83,6 +85,14 @@ export async function runComfy(input: {
     await new Promise<void>((resolve) => setTimeout(resolve, 2500))
   }
   throw new Error(`ComfyUI job ${execution.promptId} exceeded the 45-minute limit`)
+  } catch(error) {
+    try { await stopOwnComfyExecution(execution.promptId,comfyRequest) } catch(cleanupError) {
+      const primary=error instanceof Error?error.message:String(error)
+      const cleanup=cleanupError instanceof Error?cleanupError.message:String(cleanupError)
+      throw new Error(`${primary}; owned ComfyUI task cleanup failed: ${cleanup}`,{cause:error})
+    }
+    throw error
+  }
 }
 
 export async function loadH3Graph(): Promise<ComfyGraph> {

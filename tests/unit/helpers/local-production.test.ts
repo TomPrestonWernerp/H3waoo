@@ -93,5 +93,18 @@ describe('ComfyUI workflow binding', () => {
     expect(graph['130'].inputs.audio).toEqual(['121', 0])
     expect(graph['124'].inputs.steps).toBe(25)
     expect(template['147']).toBeDefined()
+    expect(graph['136'].inputs.prompt).toContain('No dialogue, narration, singing or intelligible speech')
+    expect(graph['136'].inputs.prompt).not.toContain('comic-film')
+    expect(graph['136'].inputs.prompt).not.toContain('specified dialogue')
+  })
+  it('explicit video framing, camera move, photography and acting -> all appear in the actual H3 conditioning input',()=>{
+    const template:ComfyGraph=Object.fromEntries(['136','137','129','124','92'].map(id=>[id,{class_type:id==='136'?'MiniMaxH3ReferenceToVideo':'test',inputs:{}}]))
+    const shot={...samplePlan().shots[0],shotType:'平视近景',cameraMove:'微微摇晃',photographyRules:'{"color_tone":"cool green"}',actingNotes:'[{"name":"A","acting":"worried"}]'}
+    const graph=h3Graph(template,shot,['confirmed.png'],undefined,5,'quality',42)
+    const prompt=String(graph['136'].inputs.prompt)
+    expect(prompt).toContain('frame the subject from the chest upward')
+    expect(prompt).toContain('Subtle handheld camera sway')
+    expect(prompt).toContain('"color_tone":"cool green"')
+    expect(prompt).toContain('"acting":"worried"')
   })
 })

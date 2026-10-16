@@ -10,7 +10,7 @@ import {
   resolveImageSourceFromGeneration,
   uploadImageSourceToCos,
 } from '../utils'
-import { normalizeReferenceImagesForGeneration } from '@/lib/media/outbound-image'
+import { normalizeReferenceImagesForGeneration, normalizeToBase64ForGeneration } from '@/lib/media/outbound-image'
 import {
   AnyObj,
   clampCount,
@@ -25,6 +25,8 @@ import { localPanelPrompt, panelContinuityReferences, preparePanelReference } fr
 import { previousSceneReference, sceneContinuitySeed } from '@/lib/local-production/panel-sequence'
 import { inspectLocalMedia, qualityFeedback } from '@/lib/local-production/visual-quality'
 import { recordAcceptedMedia } from '@/lib/local-production/accepted-media'
+import {recordCandidateReview} from '@/lib/local-production/candidate-review'
+import {backViewVariant} from '@/lib/local-production/storyboard-preview'
 
 function parseJsonUnknown(raw: string | null | undefined): unknown | null {
   if (!raw) return null
@@ -175,7 +177,11 @@ export async function handlePanelImageTask(job: Job<TaskJobData>) {
   if(localBindings){const previous=await previousSceneReference(panel,localBindings);if(previous)localBindings.push(previous)}
   const refs = localBindings ? localBindings.map((item) => item.url) : await collectPanelReferenceImages(projectData, panel)
   const cleanedRefs = localBindings ? await Promise.all(localBindings.map(preparePanelReference)) : refs
-  const normalizedRefs = await normalizeReferenceImagesForGeneration(cleanedRefs)
+  // Local references have positional identity bindings. Never deduplicate or
+  // silently omit one: that would attach the next person's portrait to this name.
+  const normalizedRefs = localBindings
+    ? await Promise.all(cleanedRefs.map(source => normalizeToBase64ForGeneration(source)))
+    : await normalizeReferenceImagesForGeneration(cleanedRefs)
 
   const logger = createScopedLogger({
     module: 'worker.panel-image',
@@ -235,6 +241,8 @@ export async function handlePanelImageTask(job: Job<TaskJobData>) {
   })
 
   const candidates: string[] = []
+  const qualityWarnings:string[]=[]
+  const allowBackView=Boolean(localBindings?.some(item=>item.role==='character'))
 
   for (let i = 0; i < candidateCount; i++) {
     await reportTaskProgress(job, 18 + Math.floor((i / Math.max(candidateCount, 1)) * 58), {
@@ -243,12 +251,13 @@ export async function handlePanelImageTask(job: Job<TaskJobData>) {
     })
 
     let feedback=''
-    let accepted=false
-    for(let attempt=0;attempt<(localBindings?3:1);attempt++){
-    const source = await resolveImageSourceFromGeneration(job, {
+    let produced=false
+    for(let attempt=0;attempt<(allowBackView?2:1);attempt++){
+    let source:string
+    try{source = await resolveImageSourceFromGeneration(job, {
       userId: job.data.userId,
       modelId: modelKey,
-      prompt:feedback ? `${prompt}\nCorrect these defects from the previous rejected attempt: ${feedback}` : prompt,
+      prompt:localBindings&&attempt>0 ? backViewVariant(prompt,feedback) : prompt,
       options: {
         referenceImages: normalizedRefs,
         aspectRatio,
@@ -259,24 +268,51 @@ export async function handlePanelImageTask(job: Job<TaskJobData>) {
         ...(localBindings?.some((item) => item.role === 'scene') ? { layoutReferenceIndex: localBindings.some(item=>item.role==='continuity') ? localBindings.findIndex(item=>item.role==='continuity') : localBindings.findIndex((item) => item.role === 'scene') } : {}),
       },
       pollProgress: { start: 30, end: 90 },
-    })
+    })}catch(error){
+      if(!localBindings||!candidates.length)throw error
+      await assertTaskActive(job,'keep_existing_candidate_preview')
+      const warning='备选图片生成未完成，已保留现有预览，可以查看或稍后重试'
+      qualityWarnings.push(warning)
+      logger.warn({message:warning,details:{error:error instanceof Error?error.message:String(error)}})
+      await reportTaskProgress(job,82,{stage:'candidate_preview_ready',message:warning,displayMode:'detail'})
+      produced=true
+      break
+    }
 
-    const inspection=localBindings ? await inspectLocalMedia({source,kind:'image',references:localBindings.map((item,index)=>({...item,url:normalizedRefs[index]})),expectation:prompt,taskId:job.data.taskId,checkpoint:()=>assertTaskActive(job,'visual_quality_gate'),progress:async(message)=>{await reportTaskProgress(job,80,{stage:'visual_quality_gate',message,displayMode:'detail'})}}) : undefined
-    if(inspection&&!inspection.accepted){
+    let inspection:Awaited<ReturnType<typeof inspectLocalMedia>>|undefined
+    let inspectionError:string|undefined
+    if(localBindings){
+      await assertTaskActive(job,'persist_candidate_preview')
+      const cosKey=await uploadImageSourceToCos(source,'panel-candidate',`${panel.id}-${i}-${attempt}`)
+      await recordCandidateReview(cosKey,undefined,localBindings,attempt>0?'back-view':'original','Visual inspection pending')
+      candidates.push(cosKey)
+      // Publish the real frame before model switching and inspection. A slow
+      // inspector must not prevent the user from seeing an existing image.
+      await prisma.novelPromotionPanel.update({where:{id:panel.id},data:{candidateImages:JSON.stringify(candidates)}})
+      await reportTaskProgress(job,78,{stage:'candidate_preview_ready',message:'图片已生成，可以先预览；正在进行自检',displayMode:'detail'})
+      try{inspection=await inspectLocalMedia({source,kind:'image',references:localBindings.map((item,index)=>({...item,url:normalizedRefs[index]})),expectation:attempt>0?backViewVariant(prompt,feedback):prompt,taskId:job.data.taskId,checkpoint:()=>assertTaskActive(job,'visual_quality_gate'),progress:async(message)=>{await reportTaskProgress(job,80,{stage:'visual_quality_gate',message,displayMode:'detail'})}})}
+      catch(error){await assertTaskActive(job,'preview_after_inspection_error');inspectionError=error instanceof Error?error.message:String(error);qualityWarnings.push('自动自检未完成，候选图已保留供人工检查')}
+      await assertTaskActive(job,'persist_candidate_review')
+      await recordCandidateReview(cosKey,inspection,localBindings,attempt>0?'back-view':'original',inspectionError)
+      if(inspection?.accepted)await recordAcceptedMedia(cosKey,inspection,localBindings)
+      if(inspection?.accepted||!inspection){produced=true;break}
       feedback=qualityFeedback(inspection)
-      await reportTaskProgress(job,82,{stage:'visual_quality_rejected',message:`画面自检不通过，未发布。${feedback.slice(0,500)}；修正尝试 ${attempt+1}/3`,displayMode:'detail'})
+      qualityWarnings.push(feedback)
+      await reportTaskProgress(job,82,{stage:'candidate_preview_ready',message:attempt===0&&allowBackView?'候选图已返回预览；正在生成侧背面备选方案':'候选图和自检提示已返回，请查看后确认采用',displayMode:'detail'})
+      produced=true
       continue
     }
     const cosKey = await uploadImageSourceToCos(source, 'panel-candidate', `${panel.id}-${i}`)
-    if(inspection)await recordAcceptedMedia(cosKey,inspection,localBindings)
     candidates.push(cosKey)
-    accepted=true
+    produced=true
     break
     }
-    if(!accepted)throw new Error(`画面自检连续三次未通过，未写入正式分镜：${feedback.slice(0,800)}`)
+    if(!produced)throw new Error('本次没有生成可预览的分镜图片')
   }
 
   const isFirstGeneration = !panel.imageUrl
+
+  if(localBindings)return {panelId:panel.id,candidateCount:candidates.length,imageUrl:null,reviewRequired:true,qualityWarnings}
 
   await assertTaskActive(job, 'persist_panel_image')
   if (isFirstGeneration) {

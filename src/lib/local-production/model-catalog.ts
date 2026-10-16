@@ -4,6 +4,7 @@ import { fetchLocal } from './transport'
 import { LOCAL_MODELS, localDeploymentEnabled, type LocalModelCatalog } from './model-definitions'
 import type { ComfyGraph } from './types'
 import { findBuiltinCapabilities } from '@/lib/model-capabilities/catalog'
+import { H3_LMS, H3_X2_VAE } from './h3-enhancement'
 
 function strings(value: unknown): string[] {
   if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) throw new Error('模型清单格式无效')
@@ -23,12 +24,14 @@ export async function discoverLocalModels(): Promise<LocalModelCatalog> {
   const config = localConfig()
   const [comfy, runtime] = await Promise.allSettled([
     (async () => {
-      const categories = ['diffusion_models', 'text_encoders', 'vae', 'loras']
-      const entries = await Promise.all(categories.map(async (category) => [category, strings(await query(config.comfyUrl, `/models/${category}`))] as const))
-      const graph = JSON.parse((await readFile(config.h3Template, 'utf8')).replace(/^\uFEFF/, '')) as ComfyGraph
       const nodes = await query(config.comfyUrl, '/object_info')
       if (!nodes || typeof nodes !== 'object') throw new Error('ComfyUI 节点清单无效')
-      return { files: Object.fromEntries(entries), graph, nodes: new Set(Object.keys(nodes)) }
+      const classes=new Set(Object.keys(nodes))
+      const categories = ['diffusion_models', 'text_encoders', 'vae', 'loras', ...(classes.has('SelfLiftH3Sampler')?['latent_upscale_models']:[])]
+      const entries = await Promise.all(categories.map(async (category) => [category, strings(await query(config.comfyUrl, `/models/${category}`))] as const))
+      const graph = JSON.parse((await readFile(config.h3Template, 'utf8')).replace(/^\uFEFF/, '')) as ComfyGraph
+      const files:Record<string,string[]>={latent_upscale_models:[],...Object.fromEntries(entries)}
+      return { files, graph, nodes: classes }
     })(),
     query(config.runtimeUrl, '/models'),
   ])
@@ -49,6 +52,7 @@ export async function discoverLocalModels(): Promise<LocalModelCatalog> {
     if (model.source === 'runtime' && comfy.status === 'rejected') issues.push(`显卡调度依赖 ComfyUI：${message(comfy.reason)}`)
     if (model.source === 'runtime' && catalog.services.runtime.connected && !runtimeModels.includes(model.modelId)) issues.push('本地权重或执行程序不完整')
     if (model.source === 'comfy') {
+      if(model.type==='video' && catalog.services.runtime.connected && !runtimeModels.includes('whisper-large-v3-turbo'))issues.push('缺少本地 Whisper 语音自检模型，不能保证原生对白符合剧本')
       if (comfy.status === 'rejected') issues.push(`ComfyUI 未就绪：${message(comfy.reason)}`)
       else {
         const { files, graph, nodes } = comfy.value
@@ -67,7 +71,17 @@ export async function discoverLocalModels(): Promise<LocalModelCatalog> {
         for (const name of new Set(classes)) if (!nodes.has(name)) issues.push(`缺少节点 ${name}`)
       }
     }
-    return { ...model, ready: issues.length === 0, issues, capabilities: findBuiltinCapabilities(model.type, model.provider, model.modelId) }
+    const builtin=findBuiltinCapabilities(model.type, model.provider, model.modelId)
+    // Discovery must not mutate the process-wide capability catalog. Different
+    // requests can observe different installed nodes or temporarily offline hosts.
+    const capabilities=builtin ? structuredClone(builtin) : undefined
+    if(model.type==='video' && capabilities?.video && comfy.status==='fulfilled'){
+      const {files,nodes}=comfy.value
+      const selflift=nodes.has('SelfLiftH3Sampler') && files.latent_upscale_models?.includes(H3_LMS)
+      const x2=nodes.has('MiniMaxH3VAEDecodeFast') && nodes.has('WaooH3VAEDecode') && files.vae?.includes(H3_X2_VAE)
+      capabilities.video.resolutionOptions=['local-quality',...(selflift?['local-selflift']:[]),...(x2?['local-x2']:[]),...(selflift&&x2?['local-selflift-x2']:[])]
+    }
+    return { ...model, ready: issues.length === 0, issues, capabilities }
   })
   return catalog
 }

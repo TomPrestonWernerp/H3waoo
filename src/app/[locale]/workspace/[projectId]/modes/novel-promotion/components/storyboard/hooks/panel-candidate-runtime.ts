@@ -6,6 +6,7 @@ import { extractErrorMessage } from '@/lib/errors/extract'
 export interface PanelCandidateData {
   candidates: string[]
   selectedIndex: number
+  reviews?: NovelPromotionPanel['candidateReviews']
 }
 
 interface CandidateStateLike {
@@ -101,6 +102,7 @@ export function getPanelCandidatesFromRuntime(
     return {
       candidates: localState.candidates,
       selectedIndex: localState.selectedIndex,
+      reviews: panel.candidateReviews,
     }
   }
 
@@ -121,6 +123,7 @@ export function getPanelCandidatesFromRuntime(
   return {
     candidates: validCandidates,
     selectedIndex: 0,
+    reviews: panel.candidateReviews,
   }
 }
 

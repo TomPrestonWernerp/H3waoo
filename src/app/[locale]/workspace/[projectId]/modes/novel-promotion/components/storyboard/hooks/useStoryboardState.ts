@@ -27,6 +27,7 @@ export interface StoryboardPanel {
   video_prompt?: string
   source_text?: string
   candidateImages?: string
+  candidateReviews?: NovelPromotionPanel['candidateReviews']
   imageUrl?: string | null
   photographyRules?: string | null  // 单镜头摄影规则JSON
   actingNotes?: string | null       // 演技指导数据JSON
@@ -133,6 +134,7 @@ export function useStoryboardState({
         video_prompt: p.videoPrompt || undefined,
         source_text: p.srtSegment || undefined,
         candidateImages: p.candidateImages || undefined,
+        candidateReviews: p.candidateReviews,
         imageUrl: p.imageUrl,
         photographyRules: p.photographyRules,
         actingNotes: p.actingNotes,

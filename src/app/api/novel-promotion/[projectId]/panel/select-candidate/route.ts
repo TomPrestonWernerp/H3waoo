@@ -5,6 +5,10 @@ import { getSignedUrl, generateUniqueKey, downloadAndUploadToCOS, toFetchableUrl
 import { resolveStorageKeyFromMediaValue } from '@/lib/media/service'
 import { requireProjectAuthLight, isErrorResponse } from '@/lib/api-auth'
 import { apiHandler, ApiError } from '@/lib/api-errors'
+import {readCandidateReview} from '@/lib/local-production/candidate-review'
+import {recordManualAcceptance,canonicalBindings} from '@/lib/local-production/accepted-media'
+import {panelContinuityReferences} from '@/lib/local-production/panel-continuity'
+import {resolveNovelData} from '@/lib/workers/handlers/image-task-handler-shared'
 
 interface PanelHistoryEntry {
   url: string
@@ -52,6 +56,8 @@ export const POST = apiHandler(async (
   if (!panelId) {
     throw new ApiError('INVALID_PARAMS')
   }
+  const panel=await prisma.novelPromotionPanel.findFirst({where:{id:panelId,storyboard:{episode:{novelPromotionProject:{projectId}}}}})
+  if(!panel)throw new ApiError('NOT_FOUND')
 
   // === 取消操作 ===
   if (action === 'cancel') {
@@ -69,15 +75,6 @@ export const POST = apiHandler(async (
   // === 选择操作 ===
   if (!selectedImageUrl) {
     throw new ApiError('INVALID_PARAMS')
-  }
-
-  // 获取 Panel
-  const panel = await prisma.novelPromotionPanel.findUnique({
-    where: { id: panelId }
-  })
-
-  if (!panel) {
-    throw new ApiError('NOT_FOUND')
   }
 
   // 验证选择的图片是否在候选列表中
@@ -140,6 +137,11 @@ export const POST = apiHandler(async (
   }
 
   const signedUrl = getSignedUrl(finalImageKey, 7 * 24 * 3600)
+  const review=await readCandidateReview(finalImageKey)
+  if(review){
+    const bindings=review.bindings||canonicalBindings(panelContinuityReferences(await resolveNovelData(projectId),panel))
+    await recordManualAcceptance(finalImageKey,bindings,authResult.session.user.id)
+  }
 
   // 更新 Panel：设置新图片，清空候选列表
   await prisma.novelPromotionPanel.update({

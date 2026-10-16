@@ -19,6 +19,12 @@ describe('local editor regressions', () => {
     expect(project.timeline[0].attachment?.audio?.src).toBe('/one.wav')
     expect(project.timeline[1].attachment?.subtitle?.text).toBe('second')
   })
+  it('H3 native audio with an older separate voice file -> keeps the original movie audio and uses only script subtitles',()=>{
+    const project=createProjectFromPanels('episode-1',[{id:'p1',storyboardId:'b1',videoUrl:'/native.mp4',duration:5.17,videoGenerationMode:'native-audio'}],[{id:'v1',speaker:'A',content:'别出声。',audioUrl:'/old-dub.wav',matchedPanelId:'p1'}])
+    expect(project.timeline[0].attachment?.audio).toBeUndefined()
+    expect(project.timeline[0].attachment?.subtitle?.text).toBe('别出声。')
+    expect(project.timeline[0].durationInFrames).toBe(124)
+  })
   it('export request -> includes the current locale and episode', async () => {
     const fetchMock = vi.fn(async () => Response.json({ taskId: 'render-1' }))
     vi.stubGlobal('fetch', fetchMock)

@@ -53,7 +53,24 @@ describe('local storyboard continuity', () => {
     const single={...panel,characters:JSON.stringify(['林浩'])}
     const prompt=await localPanelPrompt(single,panelContinuityReferences(fixture(),single),'realistic','Muted green film stock, soft shadows, fixed blue wardrobe')
     expect(prompt).toContain('Visual style throughout this project: Muted green film stock, soft shadows, fixed blue wardrobe.')
-    expect(prompt).toContain('Nighttime, dim warm indoor light, no daylight')
+    expect(prompt).toContain('Night.')
+  })
+  it('outdoor daylight shot -> preserves its actual lighting and custom style without adding room, door or night assumptions', async()=>{
+    const outdoor={...panel,location:'山坡',characters:'["林浩"]',description:'站在晴天山坡上',srtSegment:'站在晴天山坡上'}
+    const project={...fixture(),locations:[{name:'山坡',images:[{isSelected:true,imageUrl:'scene/hill.png',description:'白昼，晴天，开阔山坡'}]}]}
+    boundary.chat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'Wide shot of an open hillside',lighting:'Bright daylight under a clear sky',subjects:[{id:'CHARACTER_1',pose:'Standing with both feet on the slope'}]})}}]})
+    const prompt=await localPanelPrompt(outdoor,panelContinuityReferences(project,outdoor),'realistic','Watercolor painting')
+    expect(prompt).toContain('Bright daylight under a clear sky')
+    expect(prompt).toContain('Watercolor painting')
+    expect(prompt).not.toMatch(/closed door|warm indoor|at night/i)
+  })
+  it('editable photography and acting directives -> reach local translation instead of disappearing in the local model branch',async()=>{
+    const single={...panel,characters:'["林浩"]',photographyRules:JSON.stringify({lighting:{direction:'left',quality:'soft'},depth_of_field:'shallow'}),actingNotes:JSON.stringify([{name:'林浩',acting:'紧张地咬住嘴唇'}])}
+    boundary.chat.mockResolvedValueOnce({choices:[{message:{content:JSON.stringify({camera:'Close shot with shallow depth of field',lighting:'Soft light from the left',subjects:[{id:'CHARACTER_1',pose:'Biting his lower lip nervously'}]})}}]})
+    await localPanelPrompt(single,panelContinuityReferences(fixture(),single),'realistic')
+    const input=JSON.parse(boundary.chat.mock.calls[0][1][1].content)
+    expect(input.photographyRules).toEqual({lighting:{direction:'left',quality:'soft'},depth_of_field:'shallow'})
+    expect(input.actingNotes).toEqual([{name:'林浩',acting:'紧张地咬住嘴唇'}])
   })
   it('Chinese-only camera and poses -> requests a corrected translation instead of failing the image task immediately', async () => {
     const subjects=['林浩','陈默','胖子','阿杰'].map((_,i)=>({id:`CHARACTER_${i+1}`,pose:'原地站稳，望向房门'}))

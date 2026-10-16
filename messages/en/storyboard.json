@@ -126,6 +126,9 @@
         "noShotType": "Shot type not set"
     },
     "image": {
+        "previewOnly": "Preview · review before use",
+        "reviewIssues": "Inspection notes",
+        "backViewVariant": "Side/back view option",
         "generating": "Generating...",
         "regenerate": "Regenerate",
         "edit": "Edit",

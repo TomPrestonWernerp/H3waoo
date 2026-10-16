@@ -28,6 +28,9 @@ export function decodeImageUrlsStrict(raw: string, fieldName = 'imageUrls'): str
 }
 
 export function decodeImageUrlsFromDb(raw: string | null | undefined, fieldName = 'imageUrls'): string[] {
+  // Nullable Prisma fields explicitly represent an appearance with no images
+  // (or no prior version). Missing fields and malformed stored JSON are errors.
+  if (raw === null) return []
   if (typeof raw !== 'string') {
     throw new ImageUrlsContractError(`${fieldName} must be a JSON string in DB`)
   }

@@ -167,6 +167,7 @@ export interface NovelPromotionPanel {
   imagePrompt: string | null
   imageUrl: string | null
   candidateImages?: string | null
+  candidateReviews?: Record<string, import('@/lib/local-production/candidate-review').CandidateReviewSummary>
   media?: MediaRef | null
   imageHistory: string | null
   videoPrompt: string | null

@@ -431,11 +431,21 @@ export async function touchTaskHeartbeat(taskId: string) {
 }
 
 export async function tryUpdateTaskProgress(taskId: string, progress: number, payload?: Record<string, unknown> | null) {
+  let nextPayload: Record<string, unknown> | undefined
+  if (payload) {
+    const current = await taskModel.findUnique({ where: { id: taskId }, select: { payload: true } })
+    if (!current) return false
+    const original = toObject(current.payload)
+    const meta = { ...toObject(original.meta), ...toObject(payload.meta) }
+    // Progress is a patch, not a replacement for the durable request envelope.
+    // Restart recovery needs locale, runId and all original generation inputs.
+    nextPayload = { ...original, ...payload, ...(Object.keys(meta).length ? { meta } : {}) }
+  }
   const result = await taskModel.updateMany({
     where: activeTaskWhere(taskId),
     data: {
       progress,
-      ...(payload ? { payload: toNullableJson(payload) } : {}),
+      ...(nextPayload ? { payload: toNullableJson(nextPayload) } : {}),
     },
   })
   return result.count > 0

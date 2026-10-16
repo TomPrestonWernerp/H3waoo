@@ -23,6 +23,7 @@ export interface GenerateResult {
     imageUrl?: string         // 图片 URL
     imageBase64?: string      // 图片 base64
     videoUrl?: string         // 视频 URL
+    duration?: number         // Actual decoded media duration, when measured locally.
     audioUrl?: string         // 音频 URL
     error?: string           // 错误信息
     requestId?: string       // 异步任务 ID（原始格式，向后兼容）

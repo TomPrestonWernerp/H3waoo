@@ -27,3 +27,5 @@ ComfyUI 列表新增 `08_H3_角色音色参考_原生对白_质量25步` 和 `09
 可用 `scripts/export-local-storyboard-workflow.ts` 和 `storyboard-reference-manifest.example.json` 导出自定义数量的 API 图。参考角色支持 `scene`、`character`、`composition`、`continuity`；continuity 作为前序场景布局参考，角色身份始终以 character 为准。输出文件必须是新文件。示例素材仅保存在本机 D 盘，源码不包含用户照片、声音或模型权重。
 
 **应用中的本地视觉自检不属于这些 ComfyUI 图的节点。** waoowaoo 在取回输出后调用本地 Qwen3-VL 检查，再决定是否上传和入库。直接在 ComfyUI 点运行只生成媒体，需要自行检查。应用提交的真实图保存为运行目录中的 `workflow.api.json` 或 `<产物名>.api.json`，可用于复现参数。
+
+新增 `h3-local-quality`、`h3-local-selflift`、`h3-local-x2`、`h3-local-selflift-x2` 的可视化 JSON 和 `.api.json`，对应本机 10–13 号图。先上传已确认分镜，在「准确对白」填写原文；该字段同时驱动提示词与本地 Whisper 检查，检查失败不会执行 SaveVideo。依赖安装入口为 `scripts/Install-H3Enhancements.ps1`。X2 解码使用 D 盘缓冲，不改声音 VAE。详情及视觉质量限制见 [融合验收说明](../../H3融合优化与问题核对-2026-10-16.md)。

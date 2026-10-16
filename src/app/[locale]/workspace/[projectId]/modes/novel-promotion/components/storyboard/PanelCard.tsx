@@ -11,6 +11,7 @@ import { AppIcon } from '@/components/ui/icons'
 interface PanelCandidateData {
   candidates: string[]
   selectedIndex: number
+  reviews?: StoryboardPanel['candidateReviews']
 }
 
 interface PanelCardProps {

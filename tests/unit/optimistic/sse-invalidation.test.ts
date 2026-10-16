@@ -86,6 +86,14 @@ function hasInvalidation(predicate: (arg: InvalidateArg) => boolean) {
 }
 
 describe('sse invalidation behavior', () => {
+  it('candidate preview ready while processing -> refreshes episode images without waiting for task completion',async()=>{
+    const {useSSE}=await import('@/lib/query/hooks/useSSE')
+    useSSE({projectId:'project-1',episodeId:'episode-1',enabled:true})
+    const source=FakeEventSource.instances[0]
+    source.emit(TASK_SSE_EVENT_TYPE.LIFECYCLE,{type:TASK_SSE_EVENT_TYPE.LIFECYCLE,taskId:'image-1',taskType:'image_panel',targetType:'NovelPromotionPanel',targetId:'panel-1',episodeId:'episode-1',payload:{lifecycleType:TASK_EVENT_TYPE.PROGRESS,progress:82,stage:'candidate_preview_ready'}})
+    expect(runtime.queryClient.invalidateQueries.mock.calls.map(call=>call[0]?.queryKey)).toContainEqual(queryKeys.episodeData('project-1','episode-1'))
+    expect(runtime.queryClient.invalidateQueries.mock.calls.map(call=>call[0]?.queryKey)).toContainEqual(queryKeys.storyboards.all('episode-1'))
+  })
   beforeEach(() => {
     vi.clearAllMocks()
     runtime.effectCleanup = null

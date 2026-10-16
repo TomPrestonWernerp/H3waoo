@@ -1,0 +1,4 @@
+/** A deliberate camera alternative authorized for difficult storyboard shots. */
+export function backViewVariant(prompt:string,feedback:string):string{
+  return `${prompt}\nAlternate side/back-view composition: keep the SAME named cast, exact clothes, body builds, established environment, requested shot scale and story action. Use natural side profiles, three-quarter rear views or back views for difficult faces. Express reactions with shoulders and posture when faces are turned away. Do not force everyone to face the camera. Use simple physically supported poses and natural occlusion, without extra people, duplicated limbs or redesigned clothing. Preserve the scene layout; do not invent a new room. ${feedback?`Address these visible issues only where compatible with this camera alternative: ${feedback}`:''}`
+}
